@@ -5,6 +5,8 @@ __pycache__/
 .venv/
 out/
 data/
+.env
+graphify-out/
 
 # local notes, specs and scratch files
 /BRAIN.md
