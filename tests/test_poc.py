@@ -1334,3 +1334,52 @@ class VerifiedSiteSeedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HttpFallbackTests(unittest.TestCase):
+    def test_http_fallback_used_when_https_fails_but_host_resolves(self):
+        from norway_company_agent.discovery.engine import fetch_with_http_fallback
+
+        calls = []
+
+        def fetcher(url, timeout=1.0, request_policy=None, max_secondary_pages=0):
+            calls.append(url)
+            if url.startswith("https://"):
+                return {"status": "failed"}, {"requests": 1, "bytes": 0, "failure_kind": "tls"}
+            return {"status": "available"}, {"requests": 1, "bytes": 10}
+
+        evidence, metrics = fetch_with_http_fallback(fetcher, "https://www.example.no/", timeout=1.0, request_policy=None)
+        self.assertEqual(calls, ["https://www.example.no/", "http://www.example.no/"])
+        self.assertEqual(evidence["status"], "available")
+        self.assertEqual(metrics["requests"], 2)
+
+    def test_no_fallback_when_resolution_failed(self):
+        from norway_company_agent.discovery.engine import fetch_with_http_fallback
+
+        calls = []
+
+        def fetcher(url, timeout=1.0, request_policy=None, max_secondary_pages=0):
+            calls.append(url)
+            return {"status": "failed"}, {"requests": 0, "bytes": 0, "failure_kind": "resolution"}
+
+        evidence, _ = fetch_with_http_fallback(fetcher, "https://nowhere.no/", timeout=1.0, request_policy=None)
+        self.assertEqual(calls, ["https://nowhere.no/"])
+        self.assertEqual(evidence["status"], "failed")
+
+
+class NavRekeyTests(unittest.TestCase):
+    def test_subunit_index_is_rekeyed_to_parent_and_ads_merge(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("rekey_nav_index", Path(__file__).resolve().parents[1] / "scripts" / "connectors" / "rekey_nav_index.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        index = {
+            "811111111": {"organisation_number": "811111111", "employer_name": "Shop Oslo", "homepages": ["https://shop.no"], "contact_email_domains": [], "ads": [{"uuid": "a"}]},
+            "822222222": {"organisation_number": "822222222", "employer_name": "Shop Bergen", "homepages": [], "contact_email_domains": ["shop.no"], "ads": [{"uuid": "b"}, {"uuid": "a"}]},
+        }
+        merged, stats = module.rekey(index, {"811111111": "900000001", "822222222": "900000001"})
+        self.assertEqual(list(merged), ["900000001"])
+        self.assertEqual(sorted(ad["uuid"] for ad in merged["900000001"]["ads"]), ["a", "b"])
+        self.assertEqual(merged["900000001"]["sub_units"], ["811111111", "822222222"])
+        self.assertEqual(stats["mapped_to_parent"], 2)
