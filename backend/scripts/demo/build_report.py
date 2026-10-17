@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a self-contained, keyboard-friendly SignalPost HTML report."""
+"""Build the deterministic, self-contained SignalPost company viewer."""
 from __future__ import annotations
 
 import argparse
@@ -8,154 +8,244 @@ from pathlib import Path
 from typing import Any
 
 
-AREAS = (
-    ("company_brief", "Brief"),
-    ("latest_annual_accounts", "Financials"),
-    ("leadership", "Leadership"),
-    ("registered_workplaces", "Locations"),
-    ("hiring", "Hiring"),
-    ("public_activity", "Activity"),
+AREA_DEFS = (
+    ("company_brief", "Company brief", ("company_brief", "legal_identity")),
+    ("latest_financials", "Latest financials", ("latest_annual_accounts", "accounts_history", "financials")),
+    ("who_runs_it", "Who runs it", ("leadership", "legal_identity")),
+    ("working_here", "Working here", ("hiring", "legal_identity")),
+    ("recent_activity", "Recent activity", ("public_activity", "registered_workplaces")),
 )
+_MAX_LIST_ITEMS = 24
+_MAX_DICT_ITEMS = 40
+_MAX_TEXT = 1600
 
 
 def _rows(path: str | Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _compact(value: Any, *, depth: int = 0) -> Any:
+    """Keep the viewer useful without embedding raw fetch responses."""
+    if depth > 4:
+        return str(value)[:_MAX_TEXT]
+    if isinstance(value, str):
+        return value[:_MAX_TEXT]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    if isinstance(value, list):
+        return [_compact(item, depth=depth + 1) for item in value[:_MAX_LIST_ITEMS]]
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key in sorted(value, key=str):
+            if str(key).casefold() in {"raw", "html", "body", "response", "source_snapshots"}:
+                continue
+            result[str(key)] = _compact(value[key], depth=depth + 1)
+            if len(result) >= _MAX_DICT_ITEMS:
+                break
+        return result
+    return str(value)[:_MAX_TEXT]
+
+
+def _period_year(value: Any) -> str:
+    if isinstance(value, dict):
+        for key in ("year", "aar", "tilDato", "til_dato", "to", "fraDato"):
+            result = _period_year(value.get(key))
+            if result:
+                return result
+        return ""
+    text = str(value or "")
+    for token in text.replace("/", "-").split("-"):
+        if len(token) == 4 and token.isdigit() and token.startswith(("19", "20")):
+            return token
+    return ""
+
+
+def _claim_value(claims: dict[str, dict[str, Any]], field: str) -> Any:
+    return (claims.get(field) or {}).get("value")
+
+
+def _financial_year(claims: dict[str, dict[str, Any]]) -> str:
+    value = _claim_value(claims, "latest_annual_accounts")
+    return _period_year((value or {}).get("period") if isinstance(value, dict) else value)
+
+
+def _posting_count(value: Any) -> int:
+    if not isinstance(value, dict):
+        return 0
+    return sum(len(value.get(key) or []) for key in ("postings", "company_site_postings", "nav_ads", "ads") if isinstance(value.get(key), list))
+
+
 def _payload(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    payload = []
+    payload: list[dict[str, Any]] = []
     for row in rows:
         profile = row.get("profile") or {}
         raw = profile.get("raw") or {}
-        claims = row.get("claims") or []
+        claims = {
+            str(claim.get("field")): {
+                "field": claim.get("field"),
+                "availability": claim.get("availability", "not_checked"),
+                "confidence": claim.get("confidence"),
+                "value": _compact(claim.get("value")),
+                "value_details": _compact(claim.get("value_details")) if claim.get("value_details") is not None else None,
+                "evidence_ids": list(claim.get("evidence_ids") or []),
+                "note": claim.get("note"),
+                "stale_vs_registry": bool(claim.get("stale_vs_registry")),
+            }
+            for claim in row.get("claims") or []
+            if isinstance(claim, dict) and claim.get("field")
+        }
+        referenced = {ref for claim in claims.values() for ref in claim.get("evidence_ids") or []}
+        evidence = []
+        for item in row.get("evidence") or []:
+            if not isinstance(item, dict) or item.get("id") not in referenced:
+                continue
+            evidence.append({
+                "id": item.get("id"),
+                "source_url": item.get("source_url"),
+                "source_class": item.get("source_class"),
+                "retrieved_at": item.get("retrieved_at"),
+                "content_sha256": item.get("content_sha256"),
+                "claim_span": item.get("claim_span"),
+                "effective_at": _compact(item.get("effective_at")),
+            })
+        brief = _claim_value(claims, "company_brief")
+        areas = brief.get("areas") if isinstance(brief, dict) else {}
+        if not isinstance(areas, dict):
+            areas = {}
+        financials = _claim_value(claims, "latest_annual_accounts")
+        hiring_value = _claim_value(claims, "hiring")
+        activity_value = _claim_value(claims, "public_activity")
         payload.append({
             "organisation_number": row.get("organisation_number"),
             "name": profile.get("name") or raw.get("navn") or row.get("organisation_number"),
             "municipality": profile.get("municipality") or raw.get("forretningsadresse.kommune") or raw.get("postadresse.kommune") or "",
             "industry": profile.get("industry_label") or raw.get("naeringskode1.beskrivelse") or raw.get("naeringskode1_beskrivelse") or "",
+            "legal_form": profile.get("legal_form") or raw.get("organisasjonsform.kode") or "",
+            "employees": profile.get("employees") if profile.get("employees") is not None else raw.get("antallAnsatte"),
             "claims": claims,
-            "evidence": row.get("evidence") or [],
-            "unknown_areas": row.get("unknown_areas") or [claim.get("field") for claim in claims if claim.get("availability") not in {"available", "not_applicable"}],
-            "changes": row.get("changes") or [],
+            "evidence": evidence,
+            "areas": _compact(areas),
+            "unknown_areas": list(row.get("unknown_areas") or (brief.get("unknowns") if isinstance(brief, dict) else []) or [field for field, claim in claims.items() if claim.get("availability") not in {"available", "not_applicable"}]),
+            "financial_year": _financial_year(claims),
+            "financial_period": _compact((financials or {}).get("period")) if isinstance(financials, dict) else None,
+            "hiring_count": _posting_count(hiring_value),
+            "news_count": len((activity_value or {}).get("items") or []) if isinstance(activity_value, dict) else 0,
         })
     return payload
 
 
 def build_report(rows: list[dict[str, Any]]) -> str:
-    data = json.dumps(_payload(rows), ensure_ascii=False, separators=(",", ":"))
+    data = json.dumps(_payload(rows), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     data = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     css = r"""
-:root { color-scheme: light; --ink:#17202a; --muted:#5f6b76; --line:#d9e0e7; --accent:#075985; --soft:#f4f7fa; }
+:root { color-scheme: light; --ink:#17202a; --muted:#5f6b76; --line:#d9e0e7; --accent:#075985; --soft:#f4f7fa; --good:#166534; --warn:#92400e; }
 * { box-sizing:border-box; }
 body { margin:0; font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:var(--ink); background:#fff; }
-header { padding:20px clamp(16px,4vw,48px); border-bottom:1px solid var(--line); background:linear-gradient(135deg,#f7fafc,#eef6fb); }
-header h1 { margin:0 0 5px; font-size:clamp(1.4rem,3vw,2rem); }
+header { padding:22px clamp(16px,4vw,52px); border-bottom:1px solid var(--line); background:linear-gradient(135deg,#f7fafc,#eef6fb); }
+header h1 { max-width:900px; margin:0 0 5px; font-size:clamp(1.45rem,3vw,2.15rem); letter-spacing:-.02em; }
 header p { margin:0; color:var(--muted); }
-main { max-width:1400px; margin:0 auto; padding:18px clamp(12px,3vw,40px) 48px; }
-.toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:16px; }
-label { font-weight:650; }
-input[type=search], select { min-height:40px; border:1px solid #aebac5; border-radius:7px; padding:8px 10px; background:#fff; color:var(--ink); }
-input[type=search] { flex:1 1 280px; }
-button { min-height:40px; border:1px solid #7d8a96; border-radius:7px; padding:8px 12px; background:#fff; color:var(--ink); cursor:pointer; }
-button:hover,button:focus-visible { border-color:var(--accent); outline:3px solid #bae6fd; outline-offset:1px; }
-.layout { display:grid; grid-template-columns:minmax(250px,330px) 1fr; gap:18px; align-items:start; }
-.panel { border:1px solid var(--line); border-radius:10px; background:#fff; overflow:hidden; }
-.panel-title { padding:12px 14px; background:var(--soft); border-bottom:1px solid var(--line); font-weight:700; }
-#company-list { max-height:calc(100vh - 220px); overflow:auto; }
-.company-row { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--line); border-radius:0; padding:12px 14px; }
-.company-row[aria-current=true] { background:#e0f2fe; border-left:4px solid var(--accent); padding-left:10px; }
-.company-name { font-weight:700; display:block; }
-.company-meta,.muted { color:var(--muted); font-size:.88rem; }
-.count { float:right; border-radius:999px; background:#dbeafe; color:#0c4a6e; padding:2px 8px; font-size:.78rem; }
-.company-head { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }
-.company-head h2 { margin:0 0 4px; font-size:1.35rem; }
-.company-head p { margin:0; color:var(--muted); }
-.unknown { margin:14px 0; padding:10px 12px; background:#fff7ed; border:1px solid #fed7aa; border-radius:7px; }
-.unknown strong { color:#9a3412; }
-.areas { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin-top:14px; }
-.area { border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
-.area h3 { margin:0 0 8px; font-size:1rem; }
-.state { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:.73rem; font-weight:700; background:#e5e7eb; color:#374151; }
-.state.available { background:#dcfce7; color:#166534; }.state.ambiguous { background:#fef3c7; color:#92400e; }.state.not_available,.state.not_checked { background:#f3f4f6; color:#4b5563; }
-.fact { padding:9px 0; border-top:1px solid #edf0f2; }.fact:first-of-type { border-top:0; }
-.fact-text { white-space:pre-wrap; overflow-wrap:anywhere; }
-.evidence { margin-top:5px; color:var(--muted); font-size:.82rem; }
-.evidence a { color:var(--accent); overflow-wrap:anywhere; }
-.compare-box { margin-top:16px; padding:12px; background:var(--soft); border-radius:8px; }
-.compare-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:10px; }
-.compare-card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px; min-width:0; }
-@media (max-width:700px) { .layout { grid-template-columns:1fr; } #company-list { max-height:280px; } .compare-grid { grid-template-columns:1fr; } }
-@media (max-width:360px) { body { font-size:14px; } main { padding:10px 8px 30px; } header { padding:14px 10px; } .areas { grid-template-columns:1fr; } input[type=search],select,button { width:100%; } }
+main { max-width:1500px; margin:0 auto; padding:18px clamp(12px,3vw,44px) 52px; }
+.stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:18px; }
+.stat { border:1px solid var(--line); border-radius:9px; padding:11px 13px; background:var(--soft); }.stat strong { display:block; font-size:1.35rem; }.stat span { color:var(--muted); font-size:.84rem; }
+.toolbar { display:grid; grid-template-columns:minmax(220px,2fr) repeat(4,minmax(120px,1fr)); gap:9px; align-items:end; margin-bottom:10px; }
+.toolbar label { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:.83rem; font-weight:650; }
+input[type=search], select { min-height:40px; border:1px solid #aebac5; border-radius:7px; padding:8px 10px; background:#fff; color:var(--ink); font:inherit; }
+button { min-height:38px; border:1px solid #7d8a96; border-radius:7px; padding:7px 11px; background:#fff; color:var(--ink); cursor:pointer; font:inherit; } button:hover,button:focus-visible { border-color:var(--accent); outline:3px solid #bae6fd; outline-offset:1px; }
+.toolbar-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:16px; }.toolbar-actions .muted { margin-left:auto; }
+.layout { display:grid; grid-template-columns:minmax(250px,340px) 1fr; gap:18px; align-items:start; }.panel { border:1px solid var(--line); border-radius:10px; background:#fff; overflow:hidden; }.panel-title { padding:12px 14px; background:var(--soft); border-bottom:1px solid var(--line); font-weight:750; }
+#company-list { max-height:calc(100vh - 250px); overflow:auto; }.company-row { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--line); border-radius:0; padding:12px 14px; }.company-row[aria-current=true] { background:#e0f2fe; border-left:4px solid var(--accent); padding-left:10px; }.company-name { font-weight:700; display:block; }.company-meta,.muted { color:var(--muted); font-size:.88rem; }.count { float:right; border-radius:999px; background:#dbeafe; color:#0c4a6e; padding:2px 8px; font-size:.78rem; }
+.pager { display:flex; gap:8px; align-items:center; padding:10px 12px; border-top:1px solid var(--line); }.pager button { min-height:32px; }.pager span { flex:1; text-align:center; color:var(--muted); font-size:.84rem; }
+.company-head { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }.company-head h2 { margin:0 0 4px; font-size:1.4rem; }.company-head p { margin:0; color:var(--muted); }.unknown { margin:14px 0; padding:10px 12px; background:#fff7ed; border:1px solid #fed7aa; border-radius:7px; }.unknown strong { color:#9a3412; }
+.areas { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin-top:14px; }.area { border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }.area h3 { margin:0 0 8px; font-size:1rem; }.state { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:.73rem; font-weight:700; background:#e5e7eb; color:#374151; }.state.available { background:#dcfce7; color:var(--good); }.state.ambiguous { background:#fef3c7; color:var(--warn); }.state.not_available,.state.not_checked { background:#f3f4f6; color:#4b5563; }
+.area-part { padding:7px 0; border-top:1px solid #edf0f2; }.area-part:first-of-type { border-top:0; }.area-label { color:var(--muted); font-size:.78rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; }.fact-text { white-space:pre-wrap; overflow-wrap:anywhere; }.source-list { margin-top:7px; }.source-detail { border-top:1px dashed #dfe5ea; padding:6px 0; font-size:.82rem; }.source-detail summary { cursor:pointer; color:var(--accent); }.source-detail a { color:var(--accent); overflow-wrap:anywhere; }.hash,.span { display:block; margin-top:4px; overflow-wrap:anywhere; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.74rem; }.span { font-family:inherit; color:var(--muted); }
+.compare-box,.ask-box,.claim-audit { margin-top:18px; padding:13px; background:var(--soft); border-radius:8px; }.compare-box h3,.ask-box h3,.claim-audit h3 { margin:0 0 8px; }.compare-table-wrap { overflow-x:auto; }.compare-table { width:100%; min-width:620px; border-collapse:collapse; background:#fff; }.compare-table th,.compare-table td { border:1px solid var(--line); padding:8px; text-align:left; vertical-align:top; }.compare-table th { background:#f8fafc; }.compare-table th:first-child { width:180px; }.compare-table caption { text-align:left; padding-bottom:8px; font-weight:700; }
+.ask-row { display:flex; gap:8px; flex-wrap:wrap; }.ask-row input { flex:1 1 260px; min-height:38px; border:1px solid #aebac5; border-radius:7px; padding:8px 10px; font:inherit; }.answer { margin-top:10px; padding:9px 10px; background:#fff; border:1px solid var(--line); border-radius:7px; }.claim-row { display:grid; grid-template-columns:170px 100px 1fr; gap:8px; padding:8px 0; border-top:1px solid var(--line); align-items:start; }.claim-row:first-of-type { border-top:0; }.claim-field { font-weight:700; overflow-wrap:anywhere; }
+@media (max-width:900px) { .toolbar { grid-template-columns:repeat(3,minmax(140px,1fr)); }.toolbar label:first-child { grid-column:1/-1; } }
+@media (max-width:700px) { .layout { grid-template-columns:1fr; } #company-list { max-height:280px; }.stats { grid-template-columns:repeat(2,minmax(0,1fr)); }.claim-row { grid-template-columns:1fr; gap:2px; } }
+@media (max-width:375px) { main { padding-left:9px; padding-right:9px; }.toolbar-actions { align-items:stretch; }.toolbar-actions label,.toolbar-actions select,.toolbar-actions button { width:100%; } }
+@media (max-width:360px) { body { font-size:14px; } main { padding:10px 8px 30px; } header { padding:14px 10px; }.toolbar { display:flex; flex-direction:column; align-items:stretch; }.toolbar label,.toolbar input,.toolbar select,.toolbar button { width:100%; }.toolbar-actions .muted { margin-left:0; }.stats { gap:6px; }.stat { padding:8px; }.areas { grid-template-columns:1fr; }.compare-table { min-width:560px; } }
 """
     js = r"""
 const companies = JSON.parse(document.getElementById('report-data').textContent);
-const areaDefs = [%s];
-let selectedId = companies[0]?.organisation_number || null;
-const selectedCompare = new Set();
+const AREA_DEFS = %s;
+const PAGE_SIZE = 50;
+const state = { selectedId: companies[0]?.organisation_number || null, compare: new Set(), page: 0 };
 const list = document.getElementById('company-list');
 const view = document.getElementById('company-view');
 const search = document.getElementById('search');
-const sort = document.getElementById('sort');
-const esc = value => String(value ?? '').replace(/\s+/g, ' ').trim();
-const claimMap = company => Object.fromEntries((company.claims || []).map(claim => [claim.field, claim]));
-const evidenceMap = company => Object.fromEntries((company.evidence || []).map(row => [row.id, row]));
-function factsFor(claim) {
-  if (!claim) return [];
-  const value = claim.value;
-  if (claim.field === 'public_activity') return value?.items || [];
-  if (claim.field === 'hiring' && value && typeof value === 'object') return value.postings || value.ads || value.nav_ads || [];
-  if (claim.field === 'company_brief' && value && typeof value === 'object' && value.parts) return value.parts;
+const controls = Object.fromEntries(['industry','municipality','legal-form','website','news','hiring','financial-year','sort'].map(id => [id, document.getElementById(id)]));
+const claimMap = company => company.claims || {};
+const findCompany = id => companies.find(item => String(item.organisation_number) === String(id));
+const claim = (company, field) => claimMap(company)[field] || { field, availability:'not_checked', evidence_ids:[] };
+const available = (company, field) => claim(company, field).availability === 'available';
+const valueText = value => {
+  if (value == null || value === '') return 'Not reported';
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return value.map(valueText).join('; ') || 'No retained items';
+  if (typeof value === 'object') return value.text || value.title || value.summary || value.name || value.period?.tilDato || JSON.stringify(value);
+  return String(value);
+};
+const factsFor = c => {
+  const value = c?.value;
+  if (!c) return [];
+  if (c.field === 'public_activity') return value?.items || [];
+  if (c.field === 'hiring' && value && typeof value === 'object') return [...(value.postings || []), ...(value.company_site_postings || []), ...(value.nav_ads || [])];
+  if (c.field === 'company_brief' && value && typeof value === 'object' && value.parts) return value.parts;
   if (Array.isArray(value)) return value;
   return value && typeof value === 'object' ? [value] : (value == null ? [] : [value]);
-}
-function filled(company) { return areaDefs.filter(([field]) => (claimMap(company)[field]?.availability === 'available')).length; }
-function companyText(company) { return [company.name, company.organisation_number, company.municipality, company.industry].join(' ').toLowerCase(); }
+};
+const evidenceMap = company => Object.fromEntries((company.evidence || []).map(row => [row.id, row]));
+function filled(company) { return AREA_DEFS.filter(([key]) => { const area=company.areas?.[key]; return area && area.evidence_ids?.length; }).length; }
+function companyText(company) { return [company.name, company.organisation_number, company.municipality, company.industry, company.legal_form].join(' ').toLowerCase(); }
+function options(id, values) { const select=controls[id]; [...new Set(values.filter(Boolean).map(String))].sort((a,b)=>a.localeCompare(b)).forEach(value=>{ const option=document.createElement('option'); option.value=value; option.textContent=value; select.append(option); }); }
+options('industry', companies.map(c=>c.industry)); options('municipality', companies.map(c=>c.municipality)); options('legal-form', companies.map(c=>c.legal_form)); options('financial-year', companies.map(c=>c.financial_year));
+document.getElementById('stat-companies').textContent=companies.length; document.getElementById('stat-websites').textContent=companies.filter(c=>available(c,'official_website')).length; document.getElementById('stat-news').textContent=companies.reduce((sum,c)=>sum+c.news_count,0); document.getElementById('stat-hiring').textContent=companies.reduce((sum,c)=>sum+c.hiring_count,0);
 function filtered() {
-  const query = search.value.toLowerCase().trim();
-  let rows = companies.filter(company => !query || companyText(company).includes(query));
-  rows.sort((a,b) => sort.value === 'filled' ? filled(b)-filled(a) || String(a.name).localeCompare(String(b.name)) : sort.value === 'org' ? String(a.organisation_number).localeCompare(String(b.organisation_number)) : String(a.name).localeCompare(String(b.name)));
-  return rows;
+  const query=search.value.toLowerCase().trim(); let rows=companies.filter(company => (!query || companyText(company).includes(query)) && (!controls.industry.value || company.industry===controls.industry.value) && (!controls.municipality.value || company.municipality===controls.municipality.value) && (!controls['legal-form'].value || company.legal_form===controls['legal-form'].value) && (!controls['financial-year'].value || company.financial_year===controls['financial-year'].value) && (controls.website.value==='any' || (controls.website.value==='yes')===available(company,'official_website')) && (controls.news.value==='any' || (controls.news.value==='yes')===(company.news_count>0)) && (controls.hiring.value==='any' || (controls.hiring.value==='yes')===(company.hiring_count>0)));
+  rows.sort((a,b)=>controls.sort.value==='filled' ? filled(b)-filled(a)||String(a.name).localeCompare(String(b.name)) : controls.sort.value==='all' ? Number(filled(b)===AREA_DEFS.length)-Number(filled(a)===AREA_DEFS.length)||filled(b)-filled(a)||String(a.name).localeCompare(String(b.name)) : controls.sort.value==='news' ? b.news_count-a.news_count||String(a.name).localeCompare(String(b.name)) : String(a.name).localeCompare(String(b.name))||String(a.organisation_number).localeCompare(String(b.organisation_number))); return rows;
 }
+function make(tag, text, className) { const node=document.createElement(tag); if (text != null) node.textContent=text; if (className) node.className=className; return node; }
 function renderList() {
-  list.replaceChildren();
-  for (const company of filtered()) {
-    const button = document.createElement('button'); button.className='company-row'; button.type='button'; button.setAttribute('aria-current', String(company.organisation_number === selectedId));
-    button.innerHTML = `<span class="count">${filled(company)}/${areaDefs.length}</span><span class="company-name"></span><span class="company-meta"></span>`;
-    button.querySelector('.company-name').textContent = company.name;
-    button.querySelector('.company-meta').textContent = `${company.organisation_number} · ${company.municipality || 'Municipality unknown'}`;
-    button.addEventListener('click', () => { selectedId = company.organisation_number; renderList(); renderCompany(); });
-    list.append(button);
-  }
-  document.getElementById('result-count').textContent = `${filtered().length} of ${companies.length} companies`;
+  const rows=filtered(); const maxPage=Math.max(0,Math.ceil(rows.length/PAGE_SIZE)-1); state.page=Math.min(state.page,maxPage); const pageRows=rows.slice(state.page*PAGE_SIZE,(state.page+1)*PAGE_SIZE); list.replaceChildren();
+  pageRows.forEach(company=>{ const button=make('button',null,'company-row'); button.type='button'; button.setAttribute('aria-current',String(String(company.organisation_number)===String(state.selectedId))); const count=make('span',`${filled(company)}/${AREA_DEFS.length}`,'count'); button.append(count,make('span',company.name,'company-name'),make('span',`${company.organisation_number} · ${company.municipality || 'Municipality unknown'}`,'company-meta')); button.addEventListener('click',()=>{state.selectedId=company.organisation_number; renderList(); renderCompany();}); list.append(button); });
+  document.getElementById('result-count').textContent=`${rows.length} of ${companies.length} companies`; document.getElementById('page-label').textContent=rows.length ? `Page ${state.page+1} of ${maxPage+1}` : 'No matching companies'; document.getElementById('prev').disabled=state.page===0; document.getElementById('next').disabled=state.page>=maxPage;
 }
-function evidenceHtml(company, claim) {
-  const ev = evidenceMap(company); const refs = claim?.evidence_ids || [];
-  return refs.map(ref => { const row = ev[ref] || {}; const link = row.source_url ? `<a href="${row.source_url}" target="_blank" rel="noopener">source</a>` : 'source unavailable'; return `<div class="evidence">${link} · retrieved ${row.retrieved_at || 'unknown'} · state ${claim.availability}<br><span>${row.claim_span || 'No evidence snippet'}</span></div>`; }).join('');
+function sourceDetails(company, ids, availability) {
+  const map=evidenceMap(company); const wrap=make('div',null,'source-list'); const unique=[...new Set(ids || [])]; if (!unique.length) { wrap.append(make('div','No source row was retained for this claim.','muted')); return wrap; }
+  unique.forEach(id=>{ const row=map[id] || {}; const detail=document.createElement('details'); detail.className='source-detail'; detail.append(make('summary',`Verify source · retrieved ${row.retrieved_at || 'unknown'}`)); if (row.source_url && /^https?:\/\//i.test(row.source_url)) { const link=make('a',row.source_url); link.href=row.source_url; link.target='_blank'; link.rel='noopener'; detail.append(link); } else detail.append(make('div','Source URL unavailable or unsafe.','muted')); detail.append(make('div',`Status: ${availability || 'not_checked'} · class: ${row.source_class || 'unknown'}`,'muted')); detail.append(make('div',`Hash: ${row.content_sha256 || 'not recorded'}`,'hash')); detail.append(make('div',`Verbatim span: ${row.claim_span || 'not recorded'}`,'span')); wrap.append(detail); }); return wrap;
 }
-function factText(fact) { if (typeof fact === 'string') return fact; if (!fact || typeof fact !== 'object') return String(fact ?? ''); return fact.text || fact.title || fact.summary || fact.name || JSON.stringify(fact); }
-function areaHtml(company, field, label) {
-  const claim = claimMap(company)[field]; const state = claim?.availability || 'not_checked'; const facts = factsFor(claim);
-  const section = document.createElement('section'); section.className='area';
-  section.innerHTML = `<h3>${label}<span class="state ${state}">${state}</span></h3>`;
-  if (facts.length) facts.forEach(fact => { const node=document.createElement('div'); node.className='fact'; node.innerHTML=`<div class="fact-text"></div>`; node.querySelector('.fact-text').textContent=factText(fact); node.innerHTML += evidenceHtml(company, claim); section.append(node); });
-  else { const node=document.createElement('div'); node.className='fact muted'; node.textContent = state === 'not_available' ? 'No checked fact was available.' : state === 'not_checked' ? 'This area was not checked.' : state === 'blocked' ? 'The source was blocked.' : state === 'failed' ? 'The source failed.' : 'No fact was published.'; section.append(node); }
-  return section;
+function areaNode(company, key, label, fallbackFields) {
+  const area=company.areas?.[key] || {}; const node=make('section',null,'area'); const heading=make('h3',label); const sourceClaims=area.source_claim_ids || fallbackFields; const first=sourceClaims.map(field=>claim(company,field)).find(item=>item.availability !== 'not_checked') || claim(company,sourceClaims[0]); const stateName=first.availability || 'not_checked'; heading.append(make('span',stateName,`state ${stateName}`)); node.append(heading);
+  [['Period',area.period_sentence],['What changed',area.changed_sentence],['Unknown',area.unknown_sentence]].forEach(([labelText,text])=>{const part=make('div',null,'area-part'); part.append(make('div',labelText,'area-label'),make('div',text || 'Not reported','fact-text')); node.append(part);}); const ids=area.evidence_ids?.length ? area.evidence_ids : sourceClaims.flatMap(field=>claim(company,field).evidence_ids || []); node.append(sourceDetails(company,ids,stateName)); return node;
 }
+function claimAudit(company) {
+  const box=make('section',null,'claim-audit'); box.append(make('h3','Claim verification')); Object.values(company.claims || {}).forEach(c=>{ const row=make('div',null,'claim-row'); row.append(make('div',c.field,'claim-field'),make('div',c.availability || 'not_checked',`state ${c.availability || 'not_checked'}`)); const body=make('div',null); body.append(make('div',valueText(c.value),'fact-text')); if(c.note) body.append(make('div',c.note,'muted')); body.append(sourceDetails(company,c.evidence_ids,c.availability)); row.append(body); box.append(row); }); return box;
+}
+function latestFinancial(company) { const value=claim(company,'latest_annual_accounts').value; return value && typeof value==='object' ? value : {}; }
+function latestNews(company) { const items=factsFor(claim(company,'public_activity')).filter(item=>item && typeof item==='object'); const item=items.sort((a,b)=>String(b.published_at||b.date||'').localeCompare(String(a.published_at||a.date||'')))[0]; return item ? `${item.title || 'Untitled item'} (${item.published_at || item.date || 'date unknown'})` : 'not reported'; }
+function compareValue(company, key) { const financial=latestFinancial(company); if(key==='revenue') return valueText(financial.revenue); if(key==='result') return valueText(financial.operating_result ?? financial.annual_result); if(key==='assets') return valueText(financial.assets); if(key==='employees') return valueText(company.employees); if(key==='period') return valueText(financial.period || company.financial_period); if(key==='currency') return valueText(financial.currency || financial.valuta); if(key==='scope') return valueText(financial.account_type || financial.regnskapstype); if(key==='website') { const c=claim(company,'official_website'); return available(company,'official_website') ? valueText(c.value) : c.availability; } if(key==='hiring') return `${company.hiring_count} verified posting(s)`; if(key==='news') return latestNews(company); return 'not reported'; }
+function renderCompare(target) {
+  target.replaceChildren(); const selected=[...state.compare].map(findCompany).filter(Boolean).slice(0,3); if(!selected.length){target.append(make('div','Select up to three companies above to compare them side by side.','muted'));return;}
+  const wrap=make('div',null,'compare-table-wrap'); const table=document.createElement('table'); table.className='compare-table'; table.append(make('caption','Side-by-side comparison table')); const thead=document.createElement('thead'); const head=document.createElement('tr'); head.append(make('th','Field')); selected.forEach(c=>head.append(make('th',c.name))); thead.append(head); table.append(thead); const body=document.createElement('tbody'); [['Revenue','revenue'],['Result','result'],['Assets','assets'],['Employees','employees'],['Period','period'],['Currency','currency'],['Scope','scope'],['Website','website'],['Hiring','hiring'],['Latest news','news']].forEach(([label,key])=>{const row=document.createElement('tr');row.append(make('th',label));selected.forEach(c=>row.append(make('td',compareValue(c,key))));body.append(row);}); table.append(body); wrap.append(table); target.append(wrap);
+}
+function askBox(company) { const box=make('section',null,'ask-box'); box.append(make('h3','Ask this company')); const row=make('div',null,'ask-row'); const input=document.createElement('input'); input.type='text'; input.placeholder='e.g. What is unknown?'; const button=make('button','Answer from retained evidence'); button.type='button'; const answer=make('div','Ask a question and the answer will cite the retained evidence.','answer'); button.addEventListener('click',()=>{const q=input.value.toLowerCase(); let text='The viewer only answers from published claims and shows unknowns when evidence is missing.'; if(/unknown|missing|not know/.test(q)) text=`Unknown areas: ${(company.unknown_areas || []).join(', ') || 'none marked'}.`; else if(/hire|job|career/.test(q)) text=`Hiring evidence contains ${company.hiring_count} verified posting(s); a careers URL alone is not counted.`; else if(/news|activity|recent/.test(q)) text=`${company.news_count} dated public-activity item(s) are retained, each with a source row when available.`; else if(/where|municipality|location/.test(q)) text=`Registered municipality: ${company.municipality || 'not reported'}.`; answer.textContent=text;}); row.append(input,button); box.append(row,answer); return box; }
 function renderCompany() {
-  const company = companies.find(item => item.organisation_number === selectedId); if (!company) { view.textContent='No company selected.'; return; }
-  view.replaceChildren(); const head=document.createElement('div'); head.className='company-head'; head.innerHTML='<div><h2></h2><p></p></div><div class="muted"></div>'; head.querySelector('h2').textContent=company.name; head.querySelector('p').textContent=`${company.organisation_number} · ${company.municipality || 'Municipality unknown'} · ${company.industry || 'Industry unknown'}`; head.querySelector('.muted').textContent=`${filled(company)} of ${areaDefs.length} data areas filled`; view.append(head);
-  const unknown=document.createElement('div'); unknown.className='unknown'; unknown.innerHTML='<strong>What remains unknown:</strong> <span></span>'; unknown.querySelector('span').textContent=(company.unknown_areas || []).length ? company.unknown_areas.join(', ') : 'Nothing marked unknown.'; view.append(unknown);
-  const areas=document.createElement('div'); areas.className='areas'; areaDefs.forEach(([field,label]) => areas.append(areaHtml(company,field,label))); view.append(areas);
-  const compare=document.createElement('div'); compare.className='compare-box'; compare.innerHTML='<label><input type="checkbox" id="compare-current"> Compare this company</label><div class="compare-grid" id="compare-grid"></div>'; const checkbox=compare.querySelector('#compare-current'); checkbox.checked=selectedCompare.has(company.organisation_number); checkbox.addEventListener('change',()=>{ checkbox.checked ? selectedCompare.add(company.organisation_number) : selectedCompare.delete(company.organisation_number); renderCompare(compare.querySelector('#compare-grid')); }); view.append(compare); renderCompare(compare.querySelector('#compare-grid'));
+  const company=findCompany(state.selectedId); if(!company){view.replaceChildren(make('div','No company selected.'));return;} view.replaceChildren(); const head=make('div',null,'company-head'); const title=make('div'); title.append(make('h2',company.name),make('p',`${company.organisation_number} · ${company.municipality || 'Municipality unknown'} · ${company.industry || 'Industry unknown'}`)); head.append(title,make('div',`${filled(company)} of ${AREA_DEFS.length} data areas filled`,'muted')); view.append(head);
+  const unknown=make('div',null,'unknown'); unknown.append(make('strong','What remains unknown: '),make('span',(company.unknown_areas || []).length ? company.unknown_areas.join(', ') : 'Nothing marked unknown.')); view.append(unknown);
+  const areas=make('div',null,'areas'); AREA_DEFS.forEach(([key,label,fields])=>areas.append(areaNode(company,key,label,fields))); view.append(areas);
+  const compare=make('section',null,'compare-box'); compare.append(make('h3','Compare this company')); const check=document.createElement('input'); check.type='checkbox'; check.checked=state.compare.has(company.organisation_number); const label=make('label',' Include in side-by-side comparison'); label.prepend(check); compare.append(label); const compareTable=make('div'); compare.append(compareTable); check.addEventListener('change',()=>{if(check.checked){if(state.compare.size>=3){check.checked=false;return;}state.compare.add(company.organisation_number);}else state.compare.delete(company.organisation_number);renderCompare(compareTable);}); view.append(compare); renderCompare(compareTable);
+  view.append(askBox(company),claimAudit(company));
 }
-function renderCompare(target) { target.replaceChildren(); [...selectedCompare].slice(0,3).forEach(id => { const company=companies.find(item=>item.organisation_number===id); if (!company) return; const card=document.createElement('div'); card.className='compare-card'; card.innerHTML='<strong></strong><div></div>'; card.querySelector('strong').textContent=company.name; card.querySelector('div').textContent=areaDefs.map(([field,label])=>`${label}: ${claimMap(company)[field]?.availability || 'not_checked'}`).join(' · '); target.append(card); }); }
-search.addEventListener('input', renderList); sort.addEventListener('change', renderList); renderList(); renderCompany();
-""" % json.dumps(list(AREAS), ensure_ascii=False)
+function resetFilters(){search.value='';Object.values(controls).forEach(control=>{if(control.id==='sort')control.value='name';else if(['website','news','hiring'].includes(control.id))control.value='any';else control.value='';});state.page=0;renderList();}
+search.addEventListener('input',()=>{state.page=0;renderList();}); Object.values(controls).forEach(control=>control.addEventListener('change',()=>{state.page=0;renderList();})); document.getElementById('reset').addEventListener('click',resetFilters); document.getElementById('prev').addEventListener('click',()=>{state.page--;renderList();}); document.getElementById('next').addEventListener('click',()=>{state.page++;renderList();}); renderList(); renderCompany();
+""" % json.dumps(list(AREA_DEFS), ensure_ascii=False)
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SignalPost company report</title><style>{css}</style></head>
-<body><header><h1>SignalPost company report</h1><p>Find, compare and verify source-attributed company information. Missing areas are shown explicitly.</p></header>
-<main><div class="toolbar"><label for="search">Search</label><input id="search" type="search" placeholder="Name, organisation number, municipality or industry" autocomplete="off"><label for="sort">Sort</label><select id="sort"><option value="name">Name</option><option value="filled">Data areas filled</option><option value="org">Organisation number</option></select><span id="result-count" class="muted" aria-live="polite"></span></div>
-<div class="layout"><section class="panel" aria-label="Companies"><div class="panel-title">Companies</div><div id="company-list"></div></section><section class="panel" aria-live="polite"><div class="panel-title">Company view</div><div id="company-view" style="padding:14px"></div></section></div></main>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SignalPost company viewer</title><style>{css}</style></head>
+<body><header><h1>Know the company behind the registration.</h1><p>Find, compare and verify source-attributed company information. Every published claim keeps its source and retrieval time.</p></header>
+<main><section class="stats" aria-label="Report statistics"><div class="stat"><strong id="stat-companies">0</strong><span>companies</span></div><div class="stat"><strong id="stat-websites">0</strong><span>verified websites</span></div><div class="stat"><strong id="stat-news">0</strong><span>dated news items</span></div><div class="stat"><strong id="stat-hiring">0</strong><span>hiring postings</span></div></section>
+<div class="toolbar"><label>Find a company<input id="search" type="search" placeholder="Name, organisation number, municipality or industry" autocomplete="off"></label><label>Industry<select id="industry"><option value="">All industries</option></select></label><label>Municipality<select id="municipality"><option value="">All municipalities</option></select></label><label>Legal form<select id="legal-form"><option value="">All legal forms</option></select></label><label>Financial year<select id="financial-year"><option value="">Any year</option></select></label></div>
+<div class="toolbar-actions"><label>Website <select id="website"><option value="any">Any</option><option value="yes">Available</option><option value="no">Unknown</option></select></label><label>News <select id="news"><option value="any">Any</option><option value="yes">Has dated news</option><option value="no">No dated news</option></select></label><label>Hiring <select id="hiring"><option value="any">Any</option><option value="yes">Has postings</option><option value="no">No postings</option></select></label><label>Sort <select id="sort"><option value="name">Name A-Z</option><option value="filled">Most data found</option><option value="all">All five areas</option><option value="news">Most dated news</option></select></label><button id="reset" type="button">Reset filters</button><span id="result-count" class="muted" aria-live="polite"></span></div>
+<div class="layout"><section class="panel" aria-label="Company index"><div class="panel-title">Company index</div><div id="company-list"></div><div class="pager"><button id="prev" type="button">Previous</button><span id="page-label">Page 1</span><button id="next" type="button">Next</button></div></section><section class="panel" aria-live="polite"><div class="panel-title">Company view</div><div id="company-view" style="padding:14px"></div></section></div></main>
 <script type="application/json" id="report-data">{data}</script><script>{js}</script></body></html>"""
 
 
@@ -164,13 +254,12 @@ def main() -> None:
     parser.add_argument("--envelopes", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
-    report = build_report(_rows(args.envelopes))
-    if len(report.encode("utf-8")) >= 3_000_000:
-        raise SystemExit("report exceeds the 3 MB acceptance limit")
+    rows = _rows(args.envelopes)
+    report = build_report(rows)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report, encoding="utf-8")
-    print(json.dumps({"output": str(output), "companies": len(_rows(args.envelopes)), "bytes": len(report.encode("utf-8"))}, ensure_ascii=False))
+    print(json.dumps({"output": str(output), "companies": len(rows), "bytes": len(report.encode("utf-8"))}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

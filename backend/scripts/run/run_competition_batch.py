@@ -21,11 +21,13 @@ from typing import Any, Callable, Mapping
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
 
-from norway_company_agent.registry.batch import profile_complete_for_modules, profiles_from_bulk, read_organisation_inputs, terminal_envelope, to_hybrid_envelope, to_starter_envelope, validate_envelopes  # noqa: E402
+from norway_company_agent.registry.batch import profile_complete_for_modules, profiles_from_bulk, profiles_from_live_registry, read_organisation_inputs, terminal_envelope, to_hybrid_envelope, to_starter_envelope, validate_envelopes  # noqa: E402
 from norway_company_agent.core.evidence import evidence, utc_now  # noqa: E402
 from norway_company_agent.core.operations import percentile  # noqa: E402
 from norway_company_agent.core.refresh import diff_datasets  # noqa: E402
+from norway_company_agent.core.http import fetch_json  # noqa: E402
 from norway_company_agent.cache import CacheLookup, merge_cache_profile  # noqa: E402
 from norway_company_agent.core.identity import apply_website_identity_gate  # noqa: E402
 from norway_company_agent.discovery import discover_profile, enforce_domain_uniqueness  # noqa: E402
@@ -36,10 +38,12 @@ from norway_company_agent.registry.official import fetch_official_modules  # noq
 from norway_company_agent.web.first_party import assess_first_party_ownership, shared_registry_phone_counts  # noqa: E402
 from norway_company_agent.web.first_party import _name_postcode_domain_matches_legal_name, assess_g4_ownership  # noqa: E402
 from norway_company_agent.site_facts import attach_site_facts, enrich_site_facts  # noqa: E402
+from norway_company_agent.external.third_party_news import attach_third_party_news, collect_third_party_news  # noqa: E402
 from norway_company_agent.search.providers import ProviderError, SerperSearchProvider  # noqa: E402
 from norway_company_agent.search.optional import OptionalSearchPool  # noqa: E402
 from norway_company_agent.web.discovery import choose_search_candidates  # noqa: E402
 from norway_company_agent.web.website import HostRequestPolicy, NetworkPreflightError, ResolutionFailureBreaker, fetch_website, network_failure_class, network_preflight, registered_domain, resolve_host  # noqa: E402
+from scripts.demo.build_report import build_report  # noqa: E402
 
 PHASE_NAMES = ("discovery", "activity", "hiring", "brief", "dns", "fetch", "parse")
 DEFAULT_RUN_BUDGET_SECONDS = 1500.0
@@ -1049,22 +1053,70 @@ def resumed_profile_state(prior: list[dict], orgs: list[str], requested_modules:
 BRREG_BULK_URL = "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv"
 
 
-def ensure_registry_snapshot(path: str) -> None:
-    """Download the public Brreg bulk file when the evaluator did not supply a snapshot."""
+def ensure_registry_snapshot(path: str) -> dict[str, Any]:
+    """Download the public Brreg bulk file with retries and a resumable partial file."""
     target = Path(path)
     if target.exists() and target.stat().st_size > 0:
-        return
+        return {"mode": "snapshot", "path": str(target), "resumed_bytes": 0, "attempts": 0}
     target.parent.mkdir(parents=True, exist_ok=True)
-    print(f"registry snapshot {target} not found; downloading {BRREG_BULK_URL}", file=sys.stderr)
-    request = urllib.request.Request(BRREG_BULK_URL, headers={"User-Agent": "signalpost-agent/1.0"})
     temporary = target.with_name(target.name + ".part")
-    with urllib.request.urlopen(request, timeout=120) as response, temporary.open("wb") as handle:  # noqa: S310 - fixed public https URL
-        while True:
-            chunk = response.read(1 << 20)
-            if not chunk:
+    read_timeout = max(1.0, float(os.environ.get("SIGNALPOST_REGISTRY_DOWNLOAD_READ_TIMEOUT", "60")))
+    total_cap = max(read_timeout, float(os.environ.get("SIGNALPOST_REGISTRY_DOWNLOAD_CAP_SECONDS", "900")))
+    started = time.monotonic()
+    last_error = "download did not start"
+    resumed_bytes = 0
+    attempts = 0
+    print(f"registry snapshot {target} not found; downloading {BRREG_BULK_URL}", file=sys.stderr)
+    for attempt in range(3):
+        if time.monotonic() - started >= total_cap:
+            last_error = "download total cap exceeded"
+            break
+        attempts += 1
+        offset = temporary.stat().st_size if temporary.exists() else 0
+        headers = {"User-Agent": "signalpost-agent/1.0"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        request = urllib.request.Request(BRREG_BULK_URL, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=read_timeout) as response:  # noqa: S310 - fixed public https URL
+                status = int(getattr(response, "status", 200) or 200)
+                append = bool(offset and status == 206)
+                if append:
+                    resumed_bytes = max(resumed_bytes, offset)
+                mode = "ab" if append else "wb"
+                with temporary.open(mode) as handle:
+                    while True:
+                        if time.monotonic() - started >= total_cap:
+                            raise TimeoutError("registry snapshot download total cap exceeded")
+                        chunk = response.read(1 << 20)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+            if temporary.exists() and temporary.stat().st_size > 0:
+                temporary.replace(target)
+                return {
+                    "mode": "snapshot",
+                    "path": str(target),
+                    "resumed_bytes": resumed_bytes,
+                    "attempts": attempts,
+                    "elapsed_seconds": round(time.monotonic() - started, 3),
+                }
+            last_error = "empty registry snapshot response"
+        except Exception as exc:  # noqa: BLE001 - fallback is handled by the caller
+            last_error = f"{type(exc).__name__}: {exc}"
+            if time.monotonic() - started >= total_cap:
                 break
-            handle.write(chunk)
-    temporary.replace(target)
+            if attempt < 2:
+                time.sleep(min(2.0 ** attempt, max(0.0, total_cap - (time.monotonic() - started))))
+    return {
+        "mode": "unavailable",
+        "path": str(target),
+        "resumed_bytes": resumed_bytes,
+        "attempts": attempts,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "error": last_error,
+        "partial_path": str(temporary) if temporary.exists() else None,
+    }
 
 
 def main() -> None:
@@ -1073,7 +1125,8 @@ def main() -> None:
     defaults = runtime_defaults()
     parser.add_argument("--organisations", default=os.environ.get("SIGNALPOST_ORGANISATIONS"), help="JSON, JSONL, or text organisation-number list (or SIGNALPOST_ORGANISATIONS)")
     parser.add_argument("--bulk", default=os.environ.get("SIGNALPOST_REGISTRY_SNAPSHOT", "data/brreg-enheter.csv"), help="Frozen Brreg entity snapshot (or SIGNALPOST_REGISTRY_SNAPSHOT); downloaded from Brreg open data when the file is absent")
-    parser.add_argument("--output", default="out/envelopes.jsonl", help="Terminal envelope JSONL")
+    parser.add_argument("--output", default=os.environ.get("SIGNALPOST_OUTPUT", "out/envelopes.jsonl"), help="Terminal envelope JSONL (or SIGNALPOST_OUTPUT)")
+    parser.add_argument("--viewer-output", default=os.environ.get("SIGNALPOST_VIEWER_OUTPUT", "out/viewer.html"), help="Self-contained deterministic HTML viewer (or SIGNALPOST_VIEWER_OUTPUT)")
     parser.add_argument("--profiles-output", default="out/profiles.jsonl")
     parser.add_argument("--report", default="out/run-report.json")
     parser.add_argument("--run-id", default=None, help="Run identifier (default: run-<UTC timestamp>)")
@@ -1119,18 +1172,12 @@ def main() -> None:
         raise SystemExit("--organisations (or SIGNALPOST_ORGANISATIONS) is required")
     if not args.run_id:
         args.run_id = "run-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    ensure_registry_snapshot(args.bulk)
     if args.workers < 1 or args.discovery_processes < 1 or args.second_chance_cap_seconds <= 0:
         raise SystemExit("--workers, --discovery-processes, and --second-chance-cap-seconds must be positive")
     if args.nav_index is None:
         shipped_nav = Path("data/nav-employer-index.jsonl")
         args.nav_index = str(shipped_nav) if shipped_nav.exists() else None
 
-    try:
-        preflight = {"passed": True, **network_preflight()}
-    except NetworkPreflightError as exc:
-        print(f"warning: {exc}", file=sys.stderr)
-        preflight = {"passed": False, "error": str(exc)}
     started_at = utc_now()
     organisation_inputs = read_organisation_inputs(args.organisations, tolerant=True)
     if args.shard_count < 1 or args.shard_index < 0 or args.shard_index >= args.shard_count:
@@ -1143,7 +1190,90 @@ def main() -> None:
         # Never abort the batch over a count hint: every input still gets one envelope.
         print(f"warning: --expected-count {effective_expected_count} but the batch file has {len(organisation_inputs)} input lines; processing all of them", file=sys.stderr)
         effective_expected_count = len(organisation_inputs)
-    profiles, registry_metadata = profiles_from_bulk(args.bulk, orgs, allow_missing=True)
+    requested_modules = [item.strip() for item in args.modules.split(",") if item.strip()]
+    abort_state: dict[str, str | None] = {"signal": None, "at": None, "exception": None}
+    stop_requested = False
+    futures: dict[Any, str] = {}
+    worker_pool: ThreadPoolExecutor | None = None
+    discovery_executor: ProcessPoolExecutor | None = None
+    previous_signal_handlers: dict[int, Any] = {}
+
+    def request_abort(signum: int, _frame: Any) -> None:
+        global _SIGNAL_RECEIVED
+        nonlocal stop_requested
+        _SIGNAL_RECEIVED = True
+        if abort_state["signal"] is None:
+            abort_state["signal"] = signal.Signals(signum).name
+            abort_state["at"] = utc_now()
+        stop_requested = True
+        for future in futures:
+            future.cancel()
+        if discovery_executor is not None:
+            discovery_executor.shutdown(wait=False, cancel_futures=True)
+        raise RunInterrupted()
+
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            previous_signal_handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, request_abort)
+
+    # Write a validator-clean provisional file before any snapshot/network work.  If the
+    # snapshot URL is blocked or the process is interrupted while it is downloading, the
+    # evaluator still has one terminal envelope per input to inspect.
+    provisional_profiles = {
+        str(row["organisation_number"]): {"organisation_number": str(row["organisation_number"])}
+        for row in organisation_inputs
+        if row.get("organisation_number") and not row.get("input_error")
+    }
+    provisional_profiles.update({"": _input_error_profile(row, requested_modules) for row in organisation_inputs if row.get("input_error")})
+    provisional_profiles_by_org = {key: deepcopy(value) for key, value in provisional_profiles.items() if key}
+    provisional_profiles_by_org.update({"": value for value in provisional_profiles.values() if value.get("input_error")})
+    provisional_ordered, provisional_envelopes, provisional_validation = build_output_snapshot(
+        organisation_inputs,
+        {},
+        provisional_profiles_by_org,
+        requested_modules,
+        run_id=args.run_id,
+        started_at=started_at,
+        completed_at=started_at,
+    )
+    provisional_profiles_path = Path(args.profiles_output)
+    write_jsonl(provisional_profiles_path, provisional_ordered)
+    write_envelope_outputs(Path(args.output), provisional_envelopes, args.envelope_shape)
+    if not provisional_validation["passed"]:
+        print(f"warning: provisional checkpoint validation failed: {provisional_validation}", file=sys.stderr, flush=True)
+
+    snapshot_result: dict[str, Any]
+    try:
+        snapshot_result = ensure_registry_snapshot(args.bulk)
+        if snapshot_result.get("mode") == "snapshot":
+            profiles, registry_metadata = profiles_from_bulk(args.bulk, orgs, allow_missing=True)
+        elif not stop_requested and str(os.environ.get("SIGNALPOST_REGISTRY_LIVE_FALLBACK", "1")).strip() != "0":
+            profiles, registry_metadata = profiles_from_live_registry(orgs)
+            registry_metadata["snapshot_error"] = snapshot_result.get("error")
+        else:
+            profiles, registry_metadata = profiles_from_live_registry(orgs, total_timeout=0.1, workers=1, fetcher=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("fallback disabled or interrupted")))
+            registry_metadata["snapshot_error"] = snapshot_result.get("error")
+            registry_metadata["fallback_disabled_or_interrupted"] = True
+    except RunInterrupted:
+        stop_requested = True
+        snapshot_result = {"mode": "interrupted", "error": "run interrupted during registry snapshot preparation"}
+        profiles, registry_metadata = profiles_from_live_registry(orgs, total_timeout=0.1, workers=1, fetcher=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("run interrupted")))
+    except Exception as exc:  # noqa: BLE001 - terminal fallback must survive snapshot failures
+        snapshot_result = {"mode": "unavailable", "error": f"{type(exc).__name__}: {exc}"}
+        if not stop_requested and str(os.environ.get("SIGNALPOST_REGISTRY_LIVE_FALLBACK", "1")).strip() != "0":
+            profiles, registry_metadata = profiles_from_live_registry(orgs)
+        else:
+            profiles, registry_metadata = profiles_from_live_registry(orgs, total_timeout=0.1, workers=1, fetcher=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("fallback disabled or interrupted")))
+        registry_metadata["snapshot_error"] = snapshot_result.get("error")
+    registry_metadata = {**registry_metadata, "snapshot_preparation": snapshot_result}
+
+    try:
+        preflight = {"passed": True, **network_preflight()}
+    except NetworkPreflightError as exc:
+        print(f"warning: {exc}", file=sys.stderr)
+        preflight = {"passed": False, "error": str(exc)}
+
     shared_phone_counts = shared_registry_phone_counts(profiles)
     for profile in profiles:
         raw_phone = profile.get("phone") or (profile.get("raw") or {}).get("telefon") or (profile.get("raw") or {}).get("Telefon")
@@ -1157,13 +1287,19 @@ def main() -> None:
         for key in ("evaluation_split", "sample_slice"):
             if key in annotations[profile["organisation_number"]]:
                 profile[key] = annotations[profile["organisation_number"]][key]
-    requested_modules = [item.strip() for item in args.modules.split(",") if item.strip()]
     fetch_modules = set(requested_modules) - {"registry", "accounting_obligation", "website"}
     operations = {"requests": 0, "bytes": 0, "latencies_ms": [], "third_party_cost_usd": 0.0, "phase_timings_ms": {phase: 0.0 for phase in PHASE_NAMES}, "nav_live_rejection_reasons": {reason: 0 for reason in ("inactive", "expired", "organisation_mismatch", "payload_missing", "payload_mismatch")}, "run_budget_seconds": args.run_budget_seconds, "run_budget_source": args.run_budget_source}
     failure_breaker = ResolutionFailureBreaker()
     failure_counts: Counter[str] = Counter()
     cache_lookup = CacheLookup(args.cache) if args.cache else None
-    nav_index, nav_metadata = _fresh_nav_index(args.nav_index)
+    try:
+        nav_index, nav_metadata = _fresh_nav_index(args.nav_index)
+    except RunInterrupted:
+        # SIGTERM can arrive while the shipped NAV JSONL is being parsed.  Keep
+        # the batch on the terminalization path instead of letting the signal
+        # escape before the remaining input rows receive envelopes.
+        stop_requested = True
+        nav_index, nav_metadata = {}, {"interrupted": True}
     nav_warning = None
     if nav_metadata and nav_metadata.get("freshness_warning"):
         nav_warning = (
@@ -1182,6 +1318,10 @@ def main() -> None:
     name_postcode_audit_rows: list[dict[str, Any]] = []
     registry_floor_audit_rows: list[dict[str, Any]] = []
     related_demoted_audit_rows: list[dict[str, Any]] = []
+    third_party_news_metrics_by_org: dict[str, dict[str, Any]] = {}
+    third_party_news_metrics_lock = threading.Lock()
+    third_party_news_circuit_state: dict[str, dict[str, Any]] = {}
+    third_party_news_circuit_lock = threading.Lock()
     discovery_fetch_metrics: dict[str, Any] = {
         "name_derived_homepage_only": 0,
         "enrichment_attempted": 0,
@@ -1226,7 +1366,7 @@ def main() -> None:
             "error": seed_stats.get("error"),
         },
     }
-    discovery_executor = ProcessPoolExecutor(max_workers=max(1, args.discovery_processes)) if args.discovery != "off" else None
+    discovery_executor = ProcessPoolExecutor(max_workers=max(1, args.discovery_processes)) if args.discovery != "off" and not stop_requested else None
 
     def budget_phase() -> str:
         if not args.run_budget_seconds:
@@ -1259,7 +1399,7 @@ def main() -> None:
         profile["run_metrics"] = metric
         remaining_company_budget = max(0.0, args.company_timeout - (float(metric.get("elapsed_ms") or 0.0) / 1000.0))
         if budget_phase() in {"open", "none"} and remaining_company_budget >= 0.40 * args.company_timeout:
-            return _enrich_and_attach_site_facts(
+            enriched, enriched_metric, fact_metrics = _enrich_and_attach_site_facts(
                 profile,
                 request_policy=request_policy,
                 timeout=min(6.0, remaining_company_budget),
@@ -1267,6 +1407,40 @@ def main() -> None:
                 deadline=discovery_deadline,
                 requested_modules=requested_modules,
             )
+            elapsed_after_site = float((enriched.get("run_metrics") or {}).get("elapsed_ms") or 0.0) / 1000.0
+            remaining_after_site = max(0.0, args.company_timeout - elapsed_after_site)
+            global_remaining = None if discovery_deadline is None else max(0.0, discovery_deadline - time.monotonic())
+            # A tiny global budget is reserved for terminalization and output.
+            # Third-party search is the first optional family to skip under
+            # pressure; it must never turn a bounded run into a partial batch.
+            if remaining_after_site >= 0.25 and (global_remaining is None or global_remaining >= 2.0):
+                news_items, news_metrics = collect_third_party_news(
+                    enriched,
+                    request_policy=request_policy,
+                    timeout=min(4.0, remaining_after_site),
+                    total_budget_seconds=min(8.0, remaining_after_site),
+                    deadline=discovery_deadline,
+                    shared_circuit=third_party_news_circuit_state,
+                    shared_circuit_lock=third_party_news_circuit_lock,
+                )
+                attach_third_party_news(enriched, news_items, news_metrics)
+                fact_metrics["third_party_news"] = news_metrics
+            else:
+                reason = "company budget exhausted before third-party news" if remaining_after_site < 0.25 else "global budget reserved for terminalization"
+                news_metrics = {"enabled": str(os.environ.get("SIGNALPOST_THIRD_PARTY_NEWS", "1")).strip() != "0", "requests": 0, "bytes": 0, "candidates": 0, "verified": 0, "published": 0, "note": reason}
+                attach_third_party_news(enriched, [], news_metrics)
+                fact_metrics["third_party_news"] = news_metrics
+            org = str(enriched.get("organisation_number") or "")
+            with third_party_news_metrics_lock:
+                third_party_news_metrics_by_org[org] = dict(news_metrics)
+            operation_metric = dict(enriched.get("run_metrics") or enriched_metric or {})
+            operation_metric["latencies_ms"] = list(operation_metric.get("latencies_ms") or []) + list(news_metrics.get("latencies_ms") or [])
+            operation_metric["requests"] = int(operation_metric.get("requests") or 0) + int(news_metrics.get("requests") or 0)
+            operation_metric["bytes"] = int(operation_metric.get("bytes") or 0) + int(news_metrics.get("bytes") or 0)
+            phases = dict(operation_metric.get("phase_timings_ms") or {})
+            phases["activity"] = round(float(phases.get("activity") or 0.0) + float((news_metrics.get("phase_timings_ms") or {}).get("activity") or 0.0), 3)
+            operation_metric["phase_timings_ms"] = phases
+            return enriched, operation_metric, fact_metrics
         if "website" in requested_modules:
             profile.setdefault("errors", []).append({"module": "site_facts", "kind": "budget_skipped", "detail": "less than 40% of the company budget remained or the global budget was soft"})
         return profile, profile.get("run_metrics") or metric, {}
@@ -1398,31 +1572,6 @@ def main() -> None:
         state = resumed_profile_state(prior, orgs, requested_modules)
         resumed_profiles = len(state)
     pending_profiles = [profile for profile in profiles if profile["organisation_number"] not in state]
-    abort_state: dict[str, str | None] = {"signal": None, "at": None, "exception": None}
-    stop_requested = False
-    futures: dict[Any, str] = {}
-    worker_pool: ThreadPoolExecutor | None = None
-    previous_signal_handlers: dict[int, Any] = {}
-
-    def request_abort(signum: int, _frame: Any) -> None:
-        global _SIGNAL_RECEIVED
-        nonlocal stop_requested
-        _SIGNAL_RECEIVED = True
-        if abort_state["signal"] is None:
-            abort_state["signal"] = signal.Signals(signum).name
-            abort_state["at"] = utc_now()
-        stop_requested = True
-        for future in futures:
-            future.cancel()
-        if discovery_executor is not None:
-            discovery_executor.shutdown(wait=False, cancel_futures=True)
-        raise RunInterrupted()
-
-    if threading.current_thread() is threading.main_thread():
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            previous_signal_handlers[signum] = signal.getsignal(signum)
-            signal.signal(signum, request_abort)
-
     initial_profiles, initial_envelopes, initial_validation = build_output_snapshot(
         organisation_inputs,
         state,
@@ -1437,7 +1586,6 @@ def main() -> None:
     if not initial_validation["passed"]:
         print(f"warning: initial checkpoint validation failed: {initial_validation}", file=sys.stderr, flush=True)
 
-    last_checkpoint_at = 0.0
     try:
         worker_pool = ThreadPoolExecutor(max_workers=args.workers)
         futures = {worker_pool.submit(enrich, profile): profile["organisation_number"] for profile in pending_profiles}
@@ -1462,23 +1610,20 @@ def main() -> None:
             if metric.get("failure_kind"):
                 failure_counts[metric["failure_kind"]] += 1
             if index % args.checkpoint_every == 0 or index == len(pending_profiles):
-                now = time.monotonic()
-                if not last_checkpoint_at or now - last_checkpoint_at >= 60.0 or index == len(pending_profiles):
-                    checkpoint_at = utc_now()
-                    checkpoint, checkpoint_envelopes, checkpoint_validation = build_output_snapshot(
-                        organisation_inputs,
-                        state,
-                        profiles_by_org,
-                        requested_modules,
-                        run_id=args.run_id,
-                        started_at=started_at,
-                        completed_at=checkpoint_at,
-                    )
-                    write_jsonl(profiles_output, checkpoint)
-                    write_envelope_outputs(Path(args.output), checkpoint_envelopes, args.envelope_shape)
-                    last_checkpoint_at = now
-                    if not checkpoint_validation["passed"]:
-                        print(f"warning: checkpoint validation failed: {checkpoint_validation}", file=sys.stderr, flush=True)
+                checkpoint_at = utc_now()
+                checkpoint, checkpoint_envelopes, checkpoint_validation = build_output_snapshot(
+                    organisation_inputs,
+                    state,
+                    profiles_by_org,
+                    requested_modules,
+                    run_id=args.run_id,
+                    started_at=started_at,
+                    completed_at=checkpoint_at,
+                )
+                write_jsonl(profiles_output, checkpoint)
+                write_envelope_outputs(Path(args.output), checkpoint_envelopes, args.envelope_shape)
+                if not checkpoint_validation["passed"]:
+                    print(f"warning: checkpoint validation failed: {checkpoint_validation}", file=sys.stderr, flush=True)
                 print(f"progress {index}/{len(pending_profiles)} profiles", flush=True)
     except RunInterrupted:
         pass
@@ -1717,6 +1862,14 @@ def main() -> None:
     )
     write_jsonl(profiles_output, ordered_profiles)
     full_output_path = write_envelope_outputs(Path(args.output), envelopes, args.envelope_shape)
+    viewer_path = Path(args.viewer_output)
+    viewer_error = None
+    try:
+        viewer_path.parent.mkdir(parents=True, exist_ok=True)
+        viewer_path.write_text(build_report(envelopes), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 - viewer failure must not erase terminal envelopes
+        viewer_error = f"{type(exc).__name__}: {exc}"
+        print(f"warning: viewer generation failed: {viewer_error}", file=sys.stderr, flush=True)
     if args.changes_output:
         write_jsonl(Path(args.changes_output), changes)
     name_postcode_audit_path = Path(args.report).parent / "g4-name-postcode-audit.jsonl"
@@ -1825,6 +1978,38 @@ def main() -> None:
             "stale": bool(nav_metadata.get("stale")) if nav_metadata else False,
         },
     }
+    third_party_news_report: dict[str, Any] = {
+        "enabled": str(os.environ.get("SIGNALPOST_THIRD_PARTY_NEWS", "1")).strip() != "0",
+        "companies": 0,
+        "items": 0,
+        "requests": 0,
+        "bytes": 0,
+        "candidates": 0,
+        "verified": 0,
+        "published": 0,
+        "source_yield": {},
+        "rejection_reasons": {},
+        "companies_skipped_or_incomplete": 0,
+    }
+    rejection_totals: Counter[str] = Counter()
+    source_totals: dict[str, Counter[str]] = {}
+    for news_metrics in third_party_news_metrics_by_org.values():
+        published = int(news_metrics.get("published") or 0)
+        third_party_news_report["companies"] += int(published > 0)
+        for key in ("requests", "bytes", "candidates", "verified", "published"):
+            third_party_news_report[key] += int(news_metrics.get(key) or 0)
+        if news_metrics.get("note") and "budget" in str(news_metrics.get("note")).casefold():
+            third_party_news_report["companies_skipped_or_incomplete"] += 1
+        for reason, count in (news_metrics.get("rejection_reasons") or {}).items():
+            rejection_totals[str(reason)] += int(count or 0)
+        for source, counts in (news_metrics.get("source_yield") or {}).items():
+            aggregate = source_totals.setdefault(str(source), Counter())
+            for key in ("candidates", "verified", "published"):
+                aggregate[key] += int((counts or {}).get(key) or 0)
+    third_party_news_report["items"] = third_party_news_report["published"]
+    third_party_news_report["source_yield"] = {source: dict(counts) for source, counts in sorted(source_totals.items())}
+    third_party_news_report["rejection_reasons"] = dict(sorted(rejection_totals.items()))
+    operations["third_party_news"] = third_party_news_report
     fallback_profiles = sum(
         1
         for row in organisation_inputs
@@ -1836,6 +2021,10 @@ def main() -> None:
         "completed_at": completed_at,
         "envelope_shape": args.envelope_shape,
         "full_envelope_path": str(full_output_path) if full_output_path else None,
+        "output_path": str(Path(args.output).resolve()),
+        "profiles_output_path": str(Path(args.profiles_output).resolve()),
+        "viewer_path": str(viewer_path.resolve()),
+        "viewer_error": viewer_error,
         "expected_count": effective_expected_count,
         "emitted_envelopes": len(envelopes),
         "resumed_profiles": resumed_profiles,
@@ -1872,6 +2061,8 @@ def main() -> None:
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
     Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    print(f"output_path={Path(args.output).resolve()}")
+    print(f"viewer_path={viewer_path.resolve()}")
     raise SystemExit(0 if validation["passed"] else 1)
 
 

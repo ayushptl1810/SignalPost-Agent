@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -34,6 +35,73 @@ def _profile(org: str) -> dict:
 
 
 class ProvisionalOutputTests(unittest.TestCase):
+    def test_snapshot_download_resumes_a_partial_response(self) -> None:
+        # Fixture: resumable public Brreg bulk download, with HTTP Range semantics.
+        class Response:
+            status = 206
+            headers = {"Content-Range": "bytes 3-5/6"}
+
+            def __init__(self):
+                self.consumed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size: int = -1) -> bytes:
+                if self.consumed:
+                    return b""
+                self.consumed = True
+                return b"456"
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "brreg.csv"
+            partial = target.with_name(target.name + ".part")
+            partial.write_bytes(b"123")
+            with patch.object(batch.urllib.request, "urlopen", return_value=Response()) as opener:
+                result = batch.ensure_registry_snapshot(str(target))
+            self.assertEqual(target.read_bytes(), b"123456")
+            self.assertEqual(result["mode"], "snapshot")
+            self.assertEqual(result["resumed_bytes"], 3)
+            request = opener.call_args.args[0]
+            self.assertEqual(request.headers["Range"], "bytes=3-")
+
+    def test_live_registry_fallback_returns_terminal_profiles_when_snapshot_is_unavailable(self) -> None:
+        # Fixture: blocked snapshot URL still yields one terminal row per requested company.
+        from norway_company_agent.core.http import FetchResult
+
+        def fake_fetch(url: str, **_kwargs):
+            org = url.rsplit("/", 1)[-1]
+            return FetchResult(
+                url=url,
+                status=200,
+                elapsed_ms=1,
+                bytes_received=40,
+                body={
+                    "organisasjonsnummer": org,
+                    "navn": "Fallback AS",
+                    "organisasjonsform": {"kode": "AS"},
+                    "antallAnsatte": 0,
+                    "konkurs": False,
+                    "underAvvikling": False,
+                    "hjemmeside": None,
+                    "naeringskode1": {"kode": "00.000", "beskrivelse": "Uoppgitt"},
+                    "forretningsadresse": {"kommune": "OSLO", "kommunenummer": "0301"},
+                    "sisteInnsendteAarsregnskap": "2025",
+                },
+                content_sha256="f" * 64,
+                retrieved_at="2026-10-17T00:00:00Z",
+                raw_body='{"organisasjonsnummer":"' + org + '"}',
+            )
+
+        profiles, metadata = batch.profiles_from_live_registry(["923609016", "971686294"], workers=1, fetcher=fake_fetch)
+        self.assertEqual([row["organisation_number"] for row in profiles], ["923609016", "971686294"])
+        self.assertTrue(all(row["evidence"]["registry"]["status"] == "available" for row in profiles))
+        self.assertEqual(metadata["mode"], "live_api_fallback")
+        self.assertEqual(metadata["available"], 2)
+
     def test_snapshot_contains_finished_and_run_incomplete_fallback_rows(self) -> None:
         inputs = [{"organisation_number": "1"}, {"organisation_number": "2"}, {"organisation_number": "3"}]
         profiles = {str(index): _profile(str(index)) for index in range(1, 4)}

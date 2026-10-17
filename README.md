@@ -1,3 +1,5 @@
+To view results: open `backend/out/viewer.html` (or `backend/submission/smoke-100/viewer.html`).
+
 # Signalpost reference agent
 
 This repository is a reproducible, evidence-first runner for the Signalpost
@@ -7,8 +9,7 @@ existing identity, first-party, different-organisation-number and public-URL
 checks pass.
 
 **Layout:** the agent lives in [`backend/`](backend/). Run every command below
-from that directory (`cd backend`). The repository root is reserved for project
-notes and a separate UI.
+from that directory (`cd backend`). The repository root holds project notes.
 
 ## Starter-shaped run
 
@@ -66,7 +67,7 @@ allowed, extra domain tokens are not).
 The primary starter envelope has exactly seven top-level keys and the eight
 starter module/profile/evidence key sets documented in
 [`backend/OUTPUT_CONTRACT.md`](backend/OUTPUT_CONTRACT.md). The API and
-frontend accept either shape; the full sidecar is an internal read source, not
+viewer accept either shape; the full sidecar is an internal read source, not
 the evaluator submission.
 
 Discovery is bounded by `--company-timeout` (30 seconds by default), a global
@@ -82,8 +83,8 @@ rate-limited per host and follows robots and Retry-After. The complete shipped
 NAV index is used by default, expired ads are removed at read time, and an
 index older than 14 days is marked stale rather than discarded.
 
-The committed 100-company artifact includes a self-contained report at
-[`backend/submission/smoke-100/report.html`](backend/submission/smoke-100/report.html). It has
+The committed 100-company artifact includes a self-contained viewer at
+[`backend/submission/smoke-100/viewer.html`](backend/submission/smoke-100/viewer.html). It has
 search, sorting, keyboard-accessible company selection, side-by-side compare,
 explicit unavailable areas, and source/retrieval/state details for each fact.
 Regenerate it from any envelope file with:
@@ -91,7 +92,7 @@ Regenerate it from any envelope file with:
 ```bash
 uv run python scripts/demo/build_report.py \
   --envelopes submission/smoke-100/envelopes.jsonl \
-  --output submission/smoke-100/report.html
+  --output submission/smoke-100/viewer.html
 ```
 
 ## Inputs, outputs and sources

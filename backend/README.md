@@ -1,0 +1,59 @@
+To view results: open `backend/out/viewer.html` (or `backend/submission/smoke-100/viewer.html`).
+
+# SignalPost backend
+
+Run commands from `backend/`. The minimal keyless command is:
+
+```bash
+uv run python scripts/run/run_competition_batch.py --organisations <organisations.jsonl>
+```
+
+The runner emits the primary starter envelope at `out/envelopes.jsonl`, the
+rich sidecar at `out/envelopes.full.jsonl`, profiles at `out/profiles.jsonl`,
+a run report at `out/run-report.json`, and the standalone viewer at
+`out/viewer.html`. The viewer is deterministic, works from `file://`, and
+contains no server, CDN, model call, proxy, or API key.
+
+Useful flags and environment overrides:
+
+| Flag | Environment | Purpose |
+| --- | --- | --- |
+| `--organisations PATH` | `SIGNALPOST_ORGANISATIONS` | JSON, JSONL, CSV, or one-org-per-line input |
+| `--bulk PATH` | `SIGNALPOST_REGISTRY_SNAPSHOT` | Brreg snapshot; absent snapshots use the bounded live fallback |
+| `--output PATH` | `SIGNALPOST_OUTPUT` | Primary envelope JSONL |
+| `--viewer-output PATH` | `SIGNALPOST_VIEWER_OUTPUT` | Self-contained HTML viewer |
+| `--profiles-output PATH` | — | Profile checkpoint JSONL |
+| `--report PATH` | — | Run report JSON |
+| `--modules LIST` | — | Comma-separated module list |
+| `--discovery {off,g3,g4}` | — | Website discovery gate |
+| `--envelope-shape {starter,full,hybrid}` | `SIGNALPOST_ENVELOPE_SHAPE` | Primary envelope shape; hybrid remains opt-in |
+| `--resume` | — | Reuse complete profile rows |
+| `--checkpoint-every N` | — | Checkpoint interval |
+| `--previous-profiles PATH` | — | Material-change comparison source |
+| `--changes-output PATH` | — | Material-change JSONL |
+| `--cache PATH` | — | Local declared-universe cache |
+| `--company-timeout SECONDS` | — | Per-company deadline |
+| `--run-budget-seconds SECONDS` | `SIGNALPOST_RUN_BUDGET_SECONDS` | Global run budget; zero disables it |
+| `--workers N` | `SIGNALPOST_WORKERS` | Network worker count |
+| `--discovery-processes N` | `SIGNALPOST_DISCOVERY_PROCESSES` | Discovery process count |
+| `--search-fill` / `--no-search-fill` | `SIGNALPOST_SEARCH_FILL` | Candidate-only optional search; no key is a no-op |
+| `--search-budget N` | `SIGNALPOST_SEARCH_MAX_QUERIES` | Optional search query cap |
+| `--nav-index PATH` | — | Complete, fresh NAV index |
+| `--no-g4-name-postcode` | `SIGNALPOST_G4_NAME_POSTCODE=0` | Disable the audited G4 rule |
+| `--no-g4-registry-floor` | `SIGNALPOST_G4_REGISTRY_FLOOR=0` | Disable the registry URL floor |
+| `--g4-name-variants` | `SIGNALPOST_G4_NAME_VARIANTS=1` | Opt into bounded name variants |
+| `--candidate-fagfolkguiden` | — | Opt into the candidate-only source |
+| — | `SIGNALPOST_REGISTRY_LIVE_FALLBACK=0` | Disable live Brreg fallback |
+| — | `SIGNALPOST_THIRD_PARTY_NEWS=0` | Disable approved third-party dated news |
+
+The default command is keyless and costs `$0`. Every published fact carries a
+source URL, retrieval time, content hash, and claim span when the full contract
+has enough evidence to verify it. Missing evidence remains explicit.
+
+To rebuild a viewer from a full envelope JSONL:
+
+```bash
+uv run python scripts/demo/build_report.py \
+  --envelopes submission/smoke-100/envelopes.full.jsonl \
+  --output submission/smoke-100/viewer.html
+```

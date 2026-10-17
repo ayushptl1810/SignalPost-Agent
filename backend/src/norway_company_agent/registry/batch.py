@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from collections import Counter
 from datetime import datetime, timezone
@@ -11,7 +14,8 @@ from typing import Any, Iterable
 
 from ..core.evidence import evidence, utc_now
 from .contract import ALLOWED_AVAILABILITY, SCORED_EXTERNAL_FIELDS, build_contract_sections
-from .official import accounting_obligation_assessment
+from .official import BRREG_ENTITY, accounting_obligation_assessment, normalize_entity
+from ..core.http import FetchResult, fetch_json
 from .sampling import iter_bulk
 from ..site_facts import parse_date, parse_datetime, suppress_unverified_site_facts
 from ..web.website import registered_domain
@@ -548,41 +552,128 @@ def _comparable_datetime(value: Any) -> datetime | None:
         return None
 
 
+INPUT_ORGANISATION_KEYS = {
+    "organisationnumber",
+    "organisasjonsnummer",
+    "orgnr",
+    "orgnumber",
+    "organizationnumber",
+    "organisationnumber",
+    "id",
+}
+INPUT_LIST_KEYS = {
+    "organisationnumbers",
+    "organisasjonsnumre",
+    "organisations",
+    "organizations",
+    "companies",
+    "items",
+    "rows",
+    "data",
+}
+
+
+def _input_key(value: Any) -> str:
+    return "".join(character for character in str(value or "").casefold() if character.isalnum())
+
+
+def _json_input_values(body: Any) -> list[Any] | None:
+    if isinstance(body, list):
+        return body
+    if not isinstance(body, dict):
+        return None
+    if any(_input_key(key) in INPUT_ORGANISATION_KEYS for key in body):
+        return [body]
+    for key, value in body.items():
+        if _input_key(key) in INPUT_LIST_KEYS and isinstance(value, list):
+            return value
+    return None
+
+
+def _sniff_input_values(text: str, *, tolerant: bool) -> list[Any]:
+    clean_text = text.lstrip("\ufeff")
+    stripped = clean_text.strip()
+    if stripped:
+        try:
+            body = json.loads(stripped)
+        except json.JSONDecodeError:
+            body = None
+        else:
+            values = _json_input_values(body)
+            if values is not None:
+                return values
+            error = TypeError("JSON organisation input must be a list, an organisation object, or an object containing a list")
+            if not tolerant:
+                raise error
+            return [{"_input_error": {"kind": "malformed_json", "detail": str(error)}}]
+
+    lines = clean_text.splitlines()
+    json_lines: list[Any] = []
+    json_line_errors: list[dict[str, Any]] = []
+    for line_number, line in enumerate(lines, 1):
+        if not line.strip():
+            if tolerant:
+                json_line_errors.append({"_input_error": {"kind": "empty_line", "line": line_number}})
+            continue
+        try:
+            json_lines.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            json_line_errors.append({"_input_error": {"kind": "malformed_json", "line": line_number, "detail": str(exc)}})
+    if json_lines and not json_line_errors:
+        return json_lines
+    if json_line_errors and json_lines and all(isinstance(value, (dict, list, str, int)) for value in json_lines):
+        # A JSONL file with a malformed row remains one row per input in tolerant mode.
+        if tolerant:
+            output: list[Any] = []
+            for line_number, line in enumerate(lines, 1):
+                if not line.strip():
+                    output.append({"_input_error": {"kind": "empty_line", "line": line_number}})
+                else:
+                    try:
+                        output.append(json.loads(line))
+                    except json.JSONDecodeError as exc:
+                        output.append({"_input_error": {"kind": "malformed_json", "line": line_number, "detail": str(exc)}})
+            return output
+
+    if stripped:
+        try:
+            sample = "\n".join(lines[:10])
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+            rows = list(csv.DictReader(io.StringIO(clean_text), dialect=dialect))
+        except (csv.Error, TypeError):
+            rows = []
+        if rows and any(_input_key(key) in INPUT_ORGANISATION_KEYS for key in (rows[0] or {})):
+            return rows
+
+    if not tolerant and json_line_errors:
+        raise ValueError(str(json_line_errors[0]["_input_error"]))
+    return [{"value": line.strip(), "_line": line_number} if tolerant else line.strip() for line_number, line in enumerate(lines, 1) if line.strip() or tolerant]
+
+
+def _raw_input_organisation_number(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    for key, candidate in value.items():
+        if _input_key(key) in INPUT_ORGANISATION_KEYS and candidate not in (None, ""):
+            return candidate
+    if "value" in value:
+        return value.get("value")
+    return ""
+
+
+def _normalise_input_organisation_number(raw_value: Any) -> tuple[str, bool]:
+    raw_org = str(raw_value or "").strip()
+    normalized_org = "".join(character for character in raw_org if character.isdigit())
+    formatting_only = bool(raw_org) and all(character.isdigit() or character.isspace() or character in {"-", "."} for character in raw_org)
+    if formatting_only and len(normalized_org) in {8, 9}:
+        return normalized_org.zfill(9), True
+    return "", False
+
+
 def read_organisation_inputs(path: str | Path, *, tolerant: bool = False) -> list[dict[str, Any]]:
     source = Path(path)
     text = source.read_text(encoding="utf-8")
-    values: list[Any]
-    if source.suffix == ".json":
-        try:
-            body = json.loads(text)
-            if isinstance(body, list):
-                values = body
-            elif isinstance(body, dict):
-                values = body.get("organisation_numbers", [])
-            else:
-                raise TypeError("JSON organisation input must be a list or object")
-        except (json.JSONDecodeError, TypeError) as exc:
-            if not tolerant:
-                raise
-            values = [{"_input_error": {"kind": "malformed_json", "detail": str(exc)}}]
-    elif source.suffix == ".jsonl":
-        values = []
-        for line_number, line in enumerate(text.splitlines(), 1):
-            if not line.strip():
-                if tolerant:
-                    values.append({"_input_error": {"kind": "empty_line", "line": line_number}})
-                continue
-            try:
-                values.append(json.loads(line))
-            except json.JSONDecodeError as exc:
-                if not tolerant:
-                    raise
-                values.append({"_input_error": {"kind": "malformed_json", "line": line_number, "detail": str(exc)}})
-    else:
-        values = []
-        for line_number, line in enumerate(text.splitlines(), 1):
-            if line.strip() or tolerant:
-                values.append({"value": line.strip(), "_line": line_number} if tolerant else line.strip())
+    values = _sniff_input_values(text, tolerant=tolerant)
     records = []
     seen: set[str] = set()
     for value in values:
@@ -592,15 +683,13 @@ def read_organisation_inputs(path: str | Path, *, tolerant: bool = False) -> lis
                 raise ValueError(str(metadata["_input_error"]))
             records.append({"organisation_number": "", "input_error": metadata["_input_error"]})
             continue
-        raw_org = value.get("organisation_number") if isinstance(value, dict) and "value" not in value else (value.get("value") if isinstance(value, dict) else value)
-        raw_org = str(raw_org or "").strip()
-        normalized_org = "".join(character for character in raw_org if character.isdigit())
-        formatting_only = bool(raw_org) and all(character.isdigit() or character.isspace() or character in {"-", "."} for character in raw_org)
-        org = normalized_org if formatting_only and len(normalized_org) == 9 else ""
+        raw_org = _raw_input_organisation_number(value)
+        raw_org_text = str(raw_org or "").strip()
+        org, valid = _normalise_input_organisation_number(raw_org)
         if not org:
             if not tolerant:
                 raise ValueError(f"Invalid Norwegian organisation number: {value!r}")
-            records.append({"organisation_number": "", "input_error": {"kind": "invalid_organisation_number", "value": raw_org}})
+            records.append({"organisation_number": "", "input_error": {"kind": "invalid_organisation_number", "value": raw_org_text}})
             continue
         record = {"organisation_number": org}
         if org in seen:
@@ -617,6 +706,124 @@ def read_organisation_inputs(path: str | Path, *, tolerant: bool = False) -> lis
     if not tolerant and len(orgs) != len(set(orgs)):
         raise ValueError("Organisation-number input contains duplicates")
     return records
+
+
+def _missing_registry_profile(org: str, *, note: str) -> dict[str, Any]:
+    return {
+        "organisation_number": org,
+        "name": None,
+        "raw": {},
+        "_missing_registry": True,
+        "evidence": {
+            "registry": evidence("registry", "not_found", "official_registry_live", BRREG_ENTITY.format(org=org), note=note, source_row_key=org),
+            "accounting_obligation": evidence("accounting_obligation", "not_found", "official_registry_live", BRREG_ENTITY.format(org=org), note=note, source_row_key=org),
+        },
+    }
+
+
+def _profile_from_live_registry_result(org: str, result: FetchResult) -> dict[str, Any]:
+    if result.status != 200 or not isinstance(result.body, dict):
+        return _missing_registry_profile(org, note=result.error or f"Brreg live lookup HTTP {result.status}")
+    normalized = normalize_entity(result.body)
+    if str(normalized.get("organisation_number") or "") != org:
+        return _missing_registry_profile(org, note="Brreg live lookup returned a different organisation number")
+    address = normalized.get("business_address") or {}
+    industry = normalized.get("industry") or {}
+    raw = dict(result.body)
+    raw.update({
+        "organisasjonsnummer": org,
+        "navn": normalized.get("name") or "",
+        "organisasjonsform.kode": normalized.get("legal_form") or "",
+        "antallAnsatte": normalized.get("employees"),
+        "hjemmeside": normalized.get("website") or "",
+        "forretningsadresse.kommune": address.get("kommune") if isinstance(address, dict) else "",
+        "forretningsadresse.kommunenummer": address.get("kommunenummer") if isinstance(address, dict) else "",
+        "naeringskode1.kode": industry.get("kode") if isinstance(industry, dict) else "",
+        "naeringskode1.beskrivelse": industry.get("beskrivelse") if isinstance(industry, dict) else "",
+        "sisteInnsendteAarsregnskap": normalized.get("latest_submitted_accounts") or "",
+    })
+    profile = {
+        "organisation_number": org,
+        "name": normalized.get("name"),
+        "legal_form": normalized.get("legal_form"),
+        "employees": normalized.get("employees"),
+        "bankrupt": bool(normalized.get("bankrupt")),
+        "liquidating": bool(normalized.get("liquidating")),
+        "municipality": address.get("kommune") if isinstance(address, dict) else None,
+        "municipality_number": address.get("kommunenummer") if isinstance(address, dict) else None,
+        "industry_code": industry.get("kode") if isinstance(industry, dict) else None,
+        "industry_label": industry.get("beskrivelse") if isinstance(industry, dict) else None,
+        "website": normalized.get("website"),
+        "latest_submitted_accounts": normalized.get("latest_submitted_accounts"),
+        "raw": raw,
+    }
+    registry = evidence(
+        "registry",
+        "available",
+        "official_registry_live",
+        result.url,
+        value=raw,
+        retrieved_at=result.retrieved_at,
+        content_sha256=result.content_sha256,
+        source_row_key=org,
+    )
+    if result.raw_body:
+        registry["claim_span"] = result.raw_body[:1000]
+    profile["evidence"] = {"registry": registry, "accounting_obligation": accounting_obligation_assessment(profile)}
+    return profile
+
+
+def profiles_from_live_registry(
+    organisation_numbers: Iterable[str],
+    *,
+    timeout: float = 3.0,
+    total_timeout: float = 60.0,
+    workers: int = 8,
+    fetcher: Any = fetch_json,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Best-effort per-organisation fallback when the bulk snapshot is unavailable."""
+    requested = [str(item) for item in organisation_numbers]
+    started = __import__("time").monotonic()
+    results: dict[str, FetchResult] = {}
+
+    def lookup(org: str) -> tuple[str, FetchResult]:
+        return org, fetcher(BRREG_ENTITY.format(org=org), timeout=timeout, attempts=1)
+
+    pool = ThreadPoolExecutor(max_workers=max(1, min(int(workers), len(requested) or 1)))
+    futures = {pool.submit(lookup, org): org for org in requested}
+    timed_out = False
+    try:
+        completed = as_completed(futures, timeout=max(0.1, total_timeout))
+        for future in completed:
+            org = futures[future]
+            try:
+                key, result = future.result()
+            except Exception as exc:  # noqa: BLE001 - fallback must remain fail-open
+                key = org
+                result = FetchResult(BRREG_ENTITY.format(org=org), 0, 0, 0, error=type(exc).__name__)
+            results[key] = result
+    except TimeoutError:
+        # A blocked network must not hold the fallback beyond its total cap.
+        timed_out = True
+        for future in futures:
+            future.cancel()
+    finally:
+        pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+
+    profiles = [
+        _profile_from_live_registry_result(org, results[org]) if org in results else _missing_registry_profile(org, note="live registry fallback deadline exceeded")
+        for org in requested
+    ]
+    available = sum(1 for profile in profiles if not profile.get("_missing_registry"))
+    return profiles, {
+        "mode": "live_api_fallback",
+        "requested": len(requested),
+        "selected": len(profiles),
+        "available": available,
+        "missing": len(profiles) - available,
+        "elapsed_seconds": round(__import__("time").monotonic() - started, 3),
+        "registry_snapshot_sha256": None,
+    }
 
 
 def read_organisation_numbers(path: str | Path) -> list[str]:
@@ -734,11 +941,16 @@ def terminal_envelope(
             "operations": {"requests": 0, "runtime_ms": 0, "third_party_cost_usd": 0.0},
         }
         entity_state = "source_error"
-    contract["unknown_areas"] = [
+    unknown_areas = [
         str(item.get("field"))
         for item in contract.get("claims") or []
         if item.get("availability") not in {"available", "not_applicable"}
     ]
+    brief_claim = next((item for item in contract.get("claims") or [] if item.get("field") == "company_brief"), None)
+    brief_value = brief_claim.get("value") if isinstance(brief_claim, dict) else None
+    if isinstance(brief_value, dict):
+        unknown_areas.extend(str(item) for item in brief_value.get("unknowns") or [])
+    contract["unknown_areas"] = sorted(set(unknown_areas))
     return {
         "run_id": run_id,
         "organisation_number": profile["organisation_number"],

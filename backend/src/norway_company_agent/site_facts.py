@@ -592,7 +592,7 @@ def _activity_from_jsonld(node: dict[str, Any], page_url: str, *, source_class: 
     return _activity_item(title, parsed, url, node.get("description") or title, source_class=source_class, extraction_method="html_jsonld", fallback_title=fallback_title, published_at=published_at, date_span=raw_published, source_url=page_url, source_proves_article=bool(node.get("datePublished")))
 
 
-def _activity_from_visible(soup: BeautifulSoup, page_url: str, text: str, *, source_class: str = "company_owned", fallback_title: str | None = None) -> list[dict[str, Any]]:
+def _activity_from_visible(soup: BeautifulSoup, page_url: str, text: str, *, source_class: str = "company_owned", fallback_title: str | None = None, allow_root_article: bool = False) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     candidates = list(soup.select("article, li"))
     for node in candidates[:300]:
@@ -611,7 +611,7 @@ def _activity_from_visible(soup: BeautifulSoup, page_url: str, text: str, *, sou
         title = _clean_sentence(heading.get_text(" ", strip=True) if heading else node_text)
         paragraph = node.select_one("p")
         claim = paragraph.get_text(" ", strip=True) if paragraph else title
-        item = _activity_item(title, parsed, url, claim, source_class=source_class, extraction_method="html_text_span", fallback_title=fallback_title, published_at=published_at, date_span=raw_date, source_url=page_url)
+        item = _activity_item(title, parsed, url, claim, source_class=source_class, extraction_method="html_text_span", fallback_title=fallback_title, published_at=published_at, date_span=raw_date, source_url=page_url, source_proves_article=allow_root_article)
         if item:
             found.append(item)
     return found
@@ -679,7 +679,7 @@ def _article_date_ladder(soup: BeautifulSoup, page_url: str) -> tuple[str | None
     return None, None, "", None
 
 
-def parse_activity_html(html: str | bytes, url: str, *, source_class: str = "company_owned", soup: BeautifulSoup | None = None) -> list[dict[str, Any]]:
+def parse_activity_html(html: str | bytes, url: str, *, source_class: str = "company_owned", soup: BeautifulSoup | None = None, allow_root_article: bool = False) -> list[dict[str, Any]]:
     soup = soup or _parse_soup(html)
     if soup.find("rss") or soup.find("feed"):
         return parse_activity_feed(html, url, source_class=source_class)
@@ -687,7 +687,7 @@ def parse_activity_html(html: str | bytes, url: str, *, source_class: str = "com
     json_ld = _jsonld_from_html(soup)
     found = [item for node in _jsonld_values(json_ld) if (item := _activity_from_jsonld(node, url, source_class=source_class, fallback_title=fallback_title))]
     text = " ".join(soup.get_text(" ", strip=True).split())
-    found.extend(_activity_from_visible(soup, url, text, source_class=source_class, fallback_title=fallback_title))
+    found.extend(_activity_from_visible(soup, url, text, source_class=source_class, fallback_title=fallback_title, allow_root_article=allow_root_article))
     ladder_date, ladder_published, ladder_method, ladder_span = _article_date_ladder(soup, url)
     if not found:
         parsed, published_at, extraction_method = ladder_date, ladder_published, ladder_method

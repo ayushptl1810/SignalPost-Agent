@@ -47,8 +47,8 @@ unknown_areas blocks.
 
 Use `--envelope-shape full` or `SIGNALPOST_ENVELOPE_SHAPE=full` when the rich
 contract is required. In default starter mode the same rich envelopes are
-written beside the primary output as `<stem>.full.jsonl`; the API and frontend
-adapt either shape. The full contract's scored claims retain the rules below.
+written beside the primary output as `<stem>.full.jsonl`; the API and standalone
+viewer adapt either shape. The full contract's scored claims retain the rules below.
 
 Allowed availability states are `available`, `not_available`, `blocked`,
 `not_applicable`, `ambiguous`, `failed` and `not_checked`. A checked source

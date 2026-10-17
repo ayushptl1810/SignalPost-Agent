@@ -36,6 +36,7 @@ _LIVE_SOURCE_TYPES = frozenset({
     "registry_linked_company_website_scrapy",
     "nav_feed",
     "nav_public_feed_index",
+    "third_party_news",
 })
 
 
@@ -267,6 +268,26 @@ def _period_end(record: dict[str, Any]) -> str:
     return str(period or "")
 
 
+def _period_year(value: Any) -> int | None:
+    """Return the filing year without treating an arbitrary value as a year."""
+    if isinstance(value, dict):
+        for key in ("year", "aar", "tilDato", "til_dato", "to", "fraDato"):
+            result = _period_year(value.get(key))
+            if result is not None:
+                return result
+        return None
+    match = re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", str(value or ""))
+    return int(match.group(0)) if match else None
+
+
+def _account_scope(record: dict[str, Any]) -> str:
+    return str(record.get("account_type") or record.get("regnskapstype") or "").strip().casefold()
+
+
+def _account_currency(record: dict[str, Any]) -> str:
+    return str(record.get("currency") or record.get("valuta") or "").strip().casefold()
+
+
 def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_rows: list[dict[str, Any]], completed_at: str) -> dict[str, Any]:
     """Build sourced signals and explicitly labelled inferences from published claims."""
     by_field = {str(item.get("field")): item for item in claims if isinstance(item, dict)}
@@ -290,16 +311,44 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
     records = ((financials.get("value") or {}).get("records") or []) if isinstance(financials, dict) else []
     ordered = sorted((item for item in records if isinstance(item, dict)), key=_period_end, reverse=True)
     if len(ordered) >= 2:
-        newest, previous = ordered[0], ordered[1]
-        current_revenue = _as_number(newest.get("revenue"))
-        previous_revenue = _as_number(previous.get("revenue"))
-        if current_revenue is not None and previous_revenue is not None:
-            change = current_revenue - previous_revenue
-            percent = None if previous_revenue == 0 else round(change / abs(previous_revenue) * 100, 2)
-            direction = "increased" if change > 0 else "decreased" if change < 0 else "was unchanged"
-            signal_id = "signal_revenue_change"
-            signals.append({"id": signal_id, "kind": "revenue_change", "statement": f"Revenue {direction} between the two latest filed years.", "value": {"from_period": _period_end(previous), "to_period": _period_end(newest), "from": previous_revenue, "to": current_revenue, "change": change, "change_percent": percent}, "evidence_ids": refs("latest_annual_accounts", "accounts_history", "financials")})
-            inferences.append({"statement": f"The latest filing shows that revenue {direction}.", "signal_ids": [signal_id]})
+        newest = ordered[0]
+        newest_scope = _account_scope(newest)
+        newest_currency = _account_currency(newest)
+        comparable = [
+            item for item in ordered[1:]
+            if newest_scope and newest_currency
+            and _account_scope(item) == newest_scope
+            and _account_currency(item) == newest_currency
+        ]
+        evidence_refs = refs("latest_annual_accounts", "accounts_history", "financials")
+        if not comparable:
+            signals.append({
+                "id": "signal_financial_comparison",
+                "kind": "financial_comparison",
+                "statement": "Revenue periods are not comparable: no earlier filing shares the latest filing's account scope and currency.",
+                "value": {"to_period": _period_end(newest), "scope": newest_scope or None, "currency": newest_currency.upper() or None},
+                "evidence_ids": evidence_refs,
+            })
+        else:
+            previous = comparable[0]
+            current_revenue = _as_number(newest.get("revenue"))
+            previous_revenue = _as_number(previous.get("revenue"))
+            if current_revenue in (None,) or previous_revenue in (None, 0.0) or current_revenue == 0.0:
+                reason = "a comparable retained period has no retained revenue value" if current_revenue is None or previous_revenue is None else "a comparable retained period has zero revenue"
+                signals.append({
+                    "id": "signal_financial_comparison",
+                    "kind": "financial_comparison",
+                    "statement": f"Revenue trend not reported because {reason}.",
+                    "value": {"from_period": _period_end(previous), "to_period": _period_end(newest), "scope": newest_scope, "currency": newest_currency.upper(), "from": previous_revenue, "to": current_revenue},
+                    "evidence_ids": evidence_refs,
+                })
+            else:
+                change = current_revenue - previous_revenue
+                percent = round(change / abs(previous_revenue) * 100, 2)
+                direction = "increased" if change > 0 else "decreased" if change < 0 else "was unchanged"
+                signal_id = "signal_revenue_change"
+                signals.append({"id": signal_id, "kind": "revenue_change", "statement": f"Revenue {direction} between the two latest comparable filed years.", "value": {"from_period": _period_end(previous), "to_period": _period_end(newest), "scope": newest_scope, "currency": newest_currency.upper(), "from": previous_revenue, "to": current_revenue, "change": change, "change_percent": percent}, "evidence_ids": evidence_refs})
+                inferences.append({"statement": f"The latest comparable filing shows that revenue {direction}.", "signal_ids": [signal_id]})
 
     identity = available("legal_identity")
     identity_value = (identity or {}).get("value") or {}
@@ -315,8 +364,8 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
 
     hiring = available("hiring")
     hiring_value = (hiring or {}).get("value") or {}
-    if isinstance(hiring_value, dict) and (hiring_value.get("postings") or hiring_value.get("nav_ads") or hiring_value.get("careers_page_url")):
-        postings = [*(hiring_value.get("postings") or []), *(hiring_value.get("nav_ads") or [])]
+    if isinstance(hiring_value, dict) and (hiring_value.get("postings") or hiring_value.get("company_site_postings") or hiring_value.get("nav_ads")):
+        postings = [*(hiring_value.get("postings") or []), *(hiring_value.get("company_site_postings") or []), *(hiring_value.get("nav_ads") or [])]
         signal_id = "signal_hiring"
         signals.append({"id": signal_id, "kind": "hiring_signal", "statement": f"A hiring signal is present with {len(postings)} published posting(s).", "value": {"posting_count": len(postings), "careers_page_url": hiring_value.get("careers_page_url")}, "evidence_ids": refs("hiring")})
         inferences.append({"statement": "The available evidence indicates active or recently checked hiring activity.", "signal_ids": [signal_id]})
@@ -349,7 +398,48 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
         inferences.append({"statement": "The registry indicates a newly registered sub-unit.", "signal_ids": [signal_id]})
 
     unknowns = sorted({str(item.get("field")) for item in claims if item.get("availability") not in {"available", "not_applicable"} and item.get("field") not in {"company_brief", "refresh_metadata"}})
-    return {"signals": signals, "inference": inferences, "unknowns": unknowns}
+    if any(item.get("stale_vs_registry") for item in claims):
+        unknowns.append("stale_vs_registry")
+    unknowns = sorted(set(unknowns))
+
+    signal_by_kind = {str(item.get("kind")): item for item in signals}
+    area_specs = {
+        "company_brief": ("Company brief", ("company_brief", "legal_identity"), ()),
+        "latest_financials": ("Latest financials", ("latest_annual_accounts", "accounts_history", "financials"), ("revenue_change", "financial_comparison")),
+        "who_runs_it": ("Who runs it", ("leadership", "legal_identity"), ("leadership_change",)),
+        "working_here": ("Working here", ("hiring", "legal_identity"), ("hiring_signal",)),
+        "recent_activity": ("Recent activity", ("public_activity", "registered_workplaces"), ("latest_dated_news", "new_sub_unit")),
+    }
+    areas: dict[str, Any] = {}
+    for key, (label, fields, signal_kinds) in area_specs.items():
+        source_claim_ids = [field for field in fields if field in by_field]
+        area_evidence_ids = refs(*fields)
+        missing = [field for field in fields if field in by_field and by_field[field].get("availability") not in {"available", "not_applicable"}]
+        if key == "latest_financials" and any(item.get("stale_vs_registry") for item in claims):
+            missing.append("stale_vs_registry")
+        if missing:
+            unknown_sentence = "Unknown: " + ", ".join(sorted(set(missing))) + " was not available in retained evidence."
+        else:
+            unknown_sentence = "No additional unknowns were recorded for this area."
+        changed_sentence = next((signal_by_kind[kind]["statement"] for kind in signal_kinds if kind in signal_by_kind), "No change observed in retained data; compared dates not reported.")
+        if key == "latest_financials" and ordered:
+            latest = ordered[0]
+            period = _period_end(latest) or "period not reported"
+            currency = _account_currency(latest).upper() or "currency not reported"
+            scope = _account_scope(latest) or "account scope not reported"
+            period_sentence = f"Latest retained filing period: {period}; currency: {currency}; account scope: {scope}."
+        elif key == "latest_financials":
+            period_sentence = "No retained filing period, currency or account scope was reported."
+        else:
+            period_sentence = f"{label} evidence was checked through {completed_at or 'the run completion time'}."
+        areas[key] = {
+            "period_sentence": period_sentence,
+            "changed_sentence": changed_sentence,
+            "unknown_sentence": unknown_sentence,
+            "source_claim_ids": source_claim_ids,
+            "evidence_ids": area_evidence_ids,
+        }
+    return {"signals": signals, "inference": inferences, "unknowns": unknowns, "areas": areas}
 
 
 def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at: str, completed_at: str) -> dict[str, Any]:
@@ -558,7 +648,15 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         account_records = financial_value.get("records") if isinstance(financial_value, dict) else []
         # The accounts API lists filed years oldest first; "latest" must be the newest period.
         ordered_records = sorted(account_records or [], key=_account_sort_key, reverse=True)
-        claims.append(claim("latest_annual_accounts", ordered_records[0] if ordered_records else None, financial_name, financial, checked_empty=bool(financial and not ordered_records)))
+        latest_claim = claim("latest_annual_accounts", ordered_records[0] if ordered_records else None, financial_name, financial, checked_empty=bool(financial and not ordered_records))
+        registry_year = _period_year(profile.get("latest_submitted_accounts"))
+        retained_year = _period_year(_period_end(ordered_records[0])) if ordered_records else None
+        if registry_year is not None and retained_year is not None and registry_year > retained_year:
+            latest_claim["stale_vs_registry"] = True
+            latest_claim["availability"] = "ambiguous"
+            latest_claim["confidence"] = 0.0
+            latest_claim["note"] = f"Registry lists a {registry_year} filing that was not retrieved."
+        claims.append(latest_claim)
 
         history_name, history = source("financial_history")
         history_value = (history or {}).get("value") or {}
@@ -675,7 +773,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                 article_id = repeated_evidence(
                     "dated_news",
                     source_url=evidence_url,
-                    source_class="company_owned",
+                    source_class=str(item.get("source_class") or activity_source.get("source_class") or "company_owned"),
                     retrieved_at=str(activity_source.get("retrieved_at") or completed_at),
                     content_sha256=str(item.get("article_content_sha256") or activity_source.get("content_sha256") or _canonical_hash(item)),
                     claim_span=str(item.get("article_claim_span") if item.get("article_verified") else item.get("claim_span") or item.get("title") or "")[:1000],
@@ -728,7 +826,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             external_handles.append({"platform": str(repeated.get("match_key") or "").split(".", 1)[0], "url": repeated.get("value"), "rightsStatus": "approved"})
         elif field == "dated_news":
             details = repeated.get("value_details") or {}
-            external_posts.append({"text": details.get("title") or str(repeated.get("value") or "").rsplit(" (", 1)[0], "date_published": details.get("published_at") or proof.get("effective_at"), "source": proof.get("source_url"), "retrievedAt": proof.get("retrieved_at"), "hash": proof.get("content_sha256"), "sourceClass": "company_owned"})
+            external_posts.append({"text": details.get("title") or str(repeated.get("value") or "").rsplit(" (", 1)[0], "date_published": details.get("published_at") or proof.get("effective_at"), "source": proof.get("source_url"), "retrievedAt": proof.get("retrieved_at"), "hash": proof.get("content_sha256"), "sourceClass": proof.get("source_class") or "company_owned"})
         elif field == "hiring_signal":
             details = repeated.get("value_details") or {}
             if details.get("kind") == "careers_page":

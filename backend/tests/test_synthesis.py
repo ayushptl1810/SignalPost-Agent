@@ -16,12 +16,13 @@ def _record(field: str, value: object, url: str, *, status: str = "available") -
     return {"field": field, "status": status, "source_url": url, "source_class": "official_test", "retrieved_at": "2026-10-11T00:00:00Z", "value": value, "content_sha256": f"hash-{field}"}
 
 
-def _profile(records: list[dict]) -> dict:
+def _profile(records: list[dict], *, latest_submitted_accounts: str = "2025", employees: object = 12) -> dict:
     return {
         "organisation_number": "923609016",
         "name": "Signal Example AS",
-        "employees": 12,
-        "raw": {"antallAnsatte": "12"},
+        "employees": employees,
+        "latest_submitted_accounts": latest_submitted_accounts,
+        "raw": {"antallAnsatte": "12"} if employees is not None else {},
         "evidence": {item["field"]: item for item in records},
     }
 
@@ -37,7 +38,7 @@ def _base_records(revenues: tuple[float, float] | None) -> list[dict]:
         _record("company_brief", {"summary": "A deterministic brief."}, "https://data.brreg.no/enhetsregisteret/api/enheter/923609016"),
     ]
     if revenues is not None:
-        records.append(_record("financials", {"records": [{"period": {"tilDato": "2024-12-31"}, "revenue": revenues[0]}, {"period": {"tilDato": "2025-12-31"}, "revenue": revenues[1]}]}, "https://data.brreg.no/regnskapsregisteret/regnskap/923609016"))
+        records.append(_record("financials", {"records": [{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": revenues[0]}, {"period": {"tilDato": "2025-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": revenues[1]}]}, "https://data.brreg.no/regnskapsregisteret/regnskap/923609016"))
     else:
         records.append(_record("financials", {"records": []}, "https://data.brreg.no/regnskapsregisteret/regnskap/923609016", status="not_found"))
     return records
@@ -68,3 +69,58 @@ def test_no_accounts_has_no_revenue_signal_and_keeps_unknown() -> None:
     brief = _brief(_profile(_base_records(None)))
     assert not any(item["kind"] == "revenue_change" for item in brief["signals"])
     assert "latest_annual_accounts" in brief["unknowns"]
+
+
+def test_latest_claim_is_marked_stale_when_registry_lists_a_newer_filing() -> None:
+    # Fixture: PAJOMI AS (917364907), registry 2025 versus retained accounts through 2024.
+    records = _base_records((100.0, 150.0))
+    financial = next(item for item in records if item["field"] == "financials")
+    financial["value"]["records"] = [{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 150.0}]
+    brief = _brief(_profile(records, latest_submitted_accounts="2025"))
+    envelope = terminal_envelope(_profile(records, latest_submitted_accounts="2025"), run_id="stale", modules=MODULES, started_at="2026-10-11T00:00:00Z", completed_at="2026-10-11T00:00:00Z")
+    latest = next(claim for claim in envelope["claims"] if claim["field"] == "latest_annual_accounts")
+    assert latest["stale_vs_registry"] is True
+    assert latest["availability"] == "ambiguous"
+    assert "Registry lists a 2025 filing that was not retrieved." in latest["note"]
+    assert "stale_vs_registry" in brief["unknowns"]
+    assert "stale_vs_registry" in envelope["unknown_areas"]
+
+
+def test_financial_synthesis_requires_same_account_scope_and_currency() -> None:
+    # Fixture: Builderr evidence-leader same-scope principle; group and company filings are not comparable.
+    records = _base_records(None)
+    financial = next(item for item in records if item["field"] == "financials")
+    financial["status"] = "available"
+    financial["value"] = {"records": [
+        {"period": {"tilDato": "2025-12-31"}, "currency": "NOK", "account_type": "KONSERN", "revenue": 500.0},
+        {"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 400.0},
+    ]}
+    brief = _brief(_profile(records))
+    assert not any(item["kind"] == "revenue_change" for item in brief["signals"])
+    assert "not comparable" in " ".join(item["statement"] for item in brief["signals"]).lower()
+
+
+def test_zero_revenue_never_gets_a_direction_sentence() -> None:
+    # Fixture: S39 planted 0-revenue pair; zero is not evidence of growth or decline.
+    brief = _brief(_profile(_base_records((0.0, 10.0))))
+    statements = " ".join(item["statement"] for item in brief["signals"] + brief["inference"]).lower()
+    assert "revenue increased" not in statements
+    assert "revenue decreased" not in statements
+    assert "revenue was unchanged" not in statements
+
+
+def test_careers_url_without_postings_does_not_infer_active_hiring() -> None:
+    # Fixture: Builderr sample careers-page-only record; a URL is not an active posting.
+    records = _base_records((100.0, 150.0))
+    hiring = next(item for item in records if item["field"] == "hiring")
+    hiring["value"] = {"postings": [], "nav_ads": [], "careers_page_url": "https://signal.example/careers"}
+    brief = _brief(_profile(records))
+    assert not any(item["kind"] == "hiring_signal" for item in brief["signals"])
+
+
+def test_synthesis_exposes_the_five_viewer_areas_with_source_claim_ids() -> None:
+    # Fixture: Builderr prototype five-area layout, with missing evidence kept explicit.
+    brief = _brief(_profile(_base_records((100.0, 150.0))))
+    assert {"company_brief", "latest_financials", "who_runs_it", "working_here", "recent_activity"} <= set(brief["areas"])
+    assert all(item["source_claim_ids"] for item in brief["areas"].values())
+    assert all(item["period_sentence"] and item["changed_sentence"] and item["unknown_sentence"] for item in brief["areas"].values())

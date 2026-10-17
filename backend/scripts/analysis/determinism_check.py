@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -80,21 +81,93 @@ def compare_published_runs(
     before: Iterable[dict[str, Any]],
     after: Iterable[dict[str, Any]],
 ) -> dict[str, Any]:
-    left = {str(row.get("organisation_number") or ""): published_projection(row) for row in before if row.get("organisation_number")}
-    right = {str(row.get("organisation_number") or ""): published_projection(row) for row in after if row.get("organisation_number")}
+    before_rows = list(before)
+    after_rows = list(after)
+    left = {str(row.get("organisation_number") or ""): published_projection(row) for row in before_rows if row.get("organisation_number")}
+    right = {str(row.get("organisation_number") or ""): published_projection(row) for row in after_rows if row.get("organisation_number")}
     differences = []
+    source_drift = []
     for organisation_number in sorted(set(left) | set(right)):
         if left.get(organisation_number) != right.get(organisation_number):
-            differences.append({
-                "organisation_number": organisation_number,
-                "before": left.get(organisation_number),
-                "after": right.get(organisation_number),
-            })
+            before_row = next((row for row in before_rows if str(row.get("organisation_number") or "") == organisation_number), None)
+            after_row = next((row for row in after_rows if str(row.get("organisation_number") or "") == organisation_number), None)
+            if before_row and after_row and _only_source_byte_drift(before_row, after_row):
+                source_drift.append({
+                    "organisation_number": organisation_number,
+                    "reason": "same publisher URL with changed content_sha256",
+                })
+            else:
+                differences.append({
+                    "organisation_number": organisation_number,
+                    "before": left.get(organisation_number),
+                    "after": right.get(organisation_number),
+                })
     return {
         "passed": not differences and set(left) == set(right),
         "companies": len(left),
         "differences": differences,
+        "source_drift": source_drift,
     }
+
+
+def _only_source_byte_drift(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Treat a live page changing between clean-machine passes as informational.
+
+    A drift is safe to ignore only when the same available evidence field points to
+    the same URL and both fetched hashes changed.  A value change with the same
+    hash, a source URL change, or a status/profile change remains a hard failure.
+    """
+    for field in PROFILE_FIELDS:
+        if before.get(field) != after.get(field):
+            return False
+    before_evidence = before.get("evidence") or {}
+    after_evidence = after.get("evidence") or {}
+    drifted_fields: set[str] = set()
+    for field in set(before_evidence) | set(after_evidence):
+        left = before_evidence.get(field)
+        right = after_evidence.get(field)
+        if left is None or right is None:
+            return False
+        if left.get("status") != right.get("status"):
+            return False
+        left_hashes = _content_hashes(left)
+        right_hashes = _content_hashes(right)
+        if left.get("status") == "available" and left_hashes and right_hashes and left_hashes != right_hashes:
+            if left.get("source_url") != right.get("source_url"):
+                return False
+            drifted_fields.add(str(field))
+            continue
+        if _canonical(left) != _canonical(right):
+            return False
+    if not drifted_fields:
+        return False
+
+    before_claims = before.get("claims") or {}
+    after_claims = after.get("claims") or {}
+    if _canonical(before_claims) == _canonical(after_claims):
+        return True
+    for key in set(before_claims) | set(after_claims):
+        if _canonical(before_claims.get(key)) == _canonical(after_claims.get(key)):
+            continue
+        mapped_field = "website" if str(key).startswith("official_website") or str(key) == "social_profiles" else str(key)
+        if mapped_field not in drifted_fields:
+            return False
+    return True
+
+
+def _content_hashes(value: Any) -> set[str]:
+    """Collect root and nested fetch hashes from an evidence record."""
+    hashes: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "content_sha256" and isinstance(item, str) and re.fullmatch(r"[0-9a-f]{64}", item):
+                hashes.add(item)
+            else:
+                hashes.update(_content_hashes(item))
+    elif isinstance(value, list):
+        for item in value:
+            hashes.update(_content_hashes(item))
+    return hashes
 
 
 def _limited_input(path: str | Path, limit: int, directory: Path) -> tuple[Path, int]:

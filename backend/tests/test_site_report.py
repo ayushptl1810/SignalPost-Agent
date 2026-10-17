@@ -27,6 +27,28 @@ class SiteReportTests(unittest.TestCase):
         self.assertNotIn('<script src="http', report)
         self.assertNotIn('<link href="http', report)
 
+    def test_builderr_style_viewer_paginates_large_fixture_and_exposes_filters_and_table(self) -> None:
+        # Fixture: Builderr sample prototype, expanded to the S39 300+ profile requirement.
+        rows = []
+        for index in range(301):
+            org = f"91{index:07d}"
+            evidence_id = f"ev-{index}"
+            rows.append({
+                "organisation_number": org,
+                "profile": {"name": f"Example {index} AS", "legal_form": "AS", "municipality": "Oslo", "industry_label": "Software"},
+                "claims": [
+                    {"field": "company_brief", "availability": "available", "value": {"areas": {"company_brief": {"period_sentence": "Checked", "changed_sentence": "No change observed", "unknown_sentence": "None", "source_claim_ids": ["company_brief"], "evidence_ids": [evidence_id]}}}, "evidence_ids": [evidence_id]},
+                    {"field": "official_website", "availability": "available", "value": f"https://example-{index}.no/", "evidence_ids": [evidence_id]},
+                ],
+                "evidence": [{"id": evidence_id, "source_url": f"https://example-{index}.no/", "retrieved_at": "2026-10-17T00:00:00Z", "content_sha256": "a" * 64, "claim_span": "Example AS"}],
+            })
+        report = build_report(rows)
+        self.assertEqual(build_report(rows), report)
+        for marker in ("Industry", "Municipality", "Legal form", "Financial year", "Side-by-side comparison table", "Revenue", "Result", "Assets", "Employees", "Period", "Currency", "Scope", "Latest news", "PAGE_SIZE = 50", "@media (max-width:375px)", "All five areas"):
+            self.assertIn(marker, report)
+        self.assertIn('"organisation_number":"910000000"', report)
+        self.assertIn('"organisation_number":"910000300"', report)
+
     def test_section_completeness_flags_registry_fact_loss(self) -> None:
         row = {
             "organisation_number": "912345678",

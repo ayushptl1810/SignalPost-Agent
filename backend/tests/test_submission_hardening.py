@@ -24,6 +24,32 @@ from scripts.run.run_competition_batch import _fresh_nav_index, _input_error_pro
 
 
 class SubmissionHardeningTests(unittest.TestCase):
+    def test_input_reader_sniffs_aliases_json_csv_and_leading_zeroes(self) -> None:
+        # Fixture: Builderr starter batch input contract, including evaluator aliases.
+        fixtures = {
+            "payload.data": json.dumps({"companies": [{"orgnr": "12 345 678"}, {"organisationNumber": "923.609.016"}]}),
+            "payload.csv": "org_number,name\n12345678,One\n923609016,Two\n",
+            "payload.lines": "12345678\n923609016\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for name, content in fixtures.items():
+                path = Path(directory) / name
+                path.write_text(content, encoding="utf-8")
+                paths.append(path)
+            self.assertEqual(
+                [row["organisation_number"] for row in read_organisation_inputs(paths[0])],
+                ["012345678", "923609016"],
+            )
+            self.assertEqual(
+                [row["organisation_number"] for row in read_organisation_inputs(paths[1])],
+                ["012345678", "923609016"],
+            )
+            self.assertEqual(
+                [row["organisation_number"] for row in read_organisation_inputs(paths[2])],
+                ["012345678", "923609016"],
+            )
+
     def test_validator_and_audit_accept_1100_input_envelopes(self) -> None:
         envelopes = []
         for offset in range(1100):
