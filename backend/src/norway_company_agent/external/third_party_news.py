@@ -365,6 +365,11 @@ def _record_circuit_failure(state: dict[str, Any], report: dict[str, Any]) -> No
         state["open"] = True
 
 
+def third_party_news_enabled(env: Any = None) -> bool:
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_THIRD_PARTY_NEWS", "0")).strip() == "1"
+
+
 def collect_third_party_news(
     profile: dict[str, Any],
     *,
@@ -378,8 +383,9 @@ def collect_third_party_news(
     shared_circuit: dict[str, dict[str, Any]] | None = None,
     shared_circuit_lock: Any = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    configured = os.environ.get("SIGNALPOST_THIRD_PARTY_NEWS")
     metrics: dict[str, Any] = {
-        "enabled": str(os.environ.get("SIGNALPOST_THIRD_PARTY_NEWS", "1")).strip() != "0",
+        "enabled": third_party_news_enabled(),
         "requests": 0,
         "bytes": 0,
         "latencies_ms": [],
@@ -393,7 +399,7 @@ def collect_third_party_news(
         "circuit_breaker": {},
     }
     if not metrics["enabled"]:
-        metrics["note"] = "SIGNALPOST_THIRD_PARTY_NEWS=0"
+        metrics["note"] = "SIGNALPOST_THIRD_PARTY_NEWS=0" + (" (default off)" if configured is None else "")
         return [], metrics
     if not _org(profile) or not _name_core(profile)[0]:
         metrics["note"] = "registered name core or organisation number unavailable"
@@ -567,4 +573,4 @@ def attach_third_party_news(profile: dict[str, Any], items: list[dict[str, Any]]
     return profile
 
 
-__all__ = ["GDELT_ENDPOINT", "GOOGLE_NEWS_ENDPOINT", "attach_third_party_news", "collect_third_party_news"]
+__all__ = ["GDELT_ENDPOINT", "GOOGLE_NEWS_ENDPOINT", "attach_third_party_news", "collect_third_party_news", "third_party_news_enabled"]

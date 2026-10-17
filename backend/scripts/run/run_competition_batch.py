@@ -34,11 +34,11 @@ from norway_company_agent.discovery import discover_profile, enforce_domain_uniq
 from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, _failed_to_not_available_reason  # noqa: E402
 from norway_company_agent.external.nav_jobs import FEED_SOURCE_URL, LIVE_DETAIL_TIMEOUT, MAX_LIVE_ADS_PER_COMPANY, NavFeedClient, collect as collect_nav_jobs, load_index  # noqa: E402
 from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file  # noqa: E402
-from norway_company_agent.registry.official import fetch_official_modules  # noqa: E402
+from norway_company_agent.registry.official import BRREG_ENTITY, fetch_official_modules  # noqa: E402
 from norway_company_agent.web.first_party import assess_first_party_ownership, shared_registry_phone_counts  # noqa: E402
 from norway_company_agent.web.first_party import _name_postcode_domain_matches_legal_name, assess_g4_ownership  # noqa: E402
 from norway_company_agent.site_facts import attach_site_facts, enrich_site_facts  # noqa: E402
-from norway_company_agent.external.third_party_news import attach_third_party_news, collect_third_party_news  # noqa: E402
+from norway_company_agent.external.third_party_news import attach_third_party_news, collect_third_party_news, third_party_news_enabled  # noqa: E402
 from norway_company_agent.search.providers import ProviderError, SerperSearchProvider  # noqa: E402
 from norway_company_agent.search.optional import OptionalSearchPool  # noqa: E402
 from norway_company_agent.web.discovery import choose_search_candidates  # noqa: E402
@@ -938,12 +938,16 @@ def _input_error_profile(row: dict, requested_modules: list[str]) -> dict:
 
 
 def _missing_registry_profile(profile: dict, requested_modules: list[str]) -> dict:
-    note = "absent from registry snapshot"
-    source = "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv"
+    unavailable_reason = str(profile.get("_registry_unavailable_reason") or "").strip()
+    degraded = bool(unavailable_reason)
+    note = unavailable_reason or "absent from registry snapshot"
+    source = BRREG_ENTITY.format(org=str(profile.get("organisation_number") or "")) if degraded else "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv"
+    status = "source_error" if degraded else "not_found"
+    source_type = "official_registry" if degraded else "official_registry_bulk"
     for module in requested_modules:
-        if module not in profile.setdefault("evidence", {}):
-            profile["evidence"][module] = evidence(module, "not_found", "official_registry_bulk", source, note=note, source_row_key=str(profile.get("organisation_number") or ""))
-    profile.setdefault("errors", []).append({"module": "registry", "kind": "absent_from_registry_snapshot", "detail": note})
+        if degraded or module not in profile.setdefault("evidence", {}):
+            profile["evidence"][module] = evidence(module, status, source_type, source, note=note, source_row_key=str(profile.get("organisation_number") or ""))
+    profile.setdefault("errors", []).append({"module": "registry", "kind": "registry_snapshot_unavailable" if degraded else "absent_from_registry_snapshot", "detail": note})
     return profile
 
 
@@ -1267,6 +1271,13 @@ def main() -> None:
             profiles, registry_metadata = profiles_from_live_registry(orgs, total_timeout=0.1, workers=1, fetcher=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("fallback disabled or interrupted")))
         registry_metadata["snapshot_error"] = snapshot_result.get("error")
     registry_metadata = {**registry_metadata, "snapshot_preparation": snapshot_result}
+    if snapshot_result.get("mode") != "snapshot":
+        snapshot_error = str(snapshot_result.get("error") or "registry snapshot could not be obtained")
+        fallback_note = "live registry fallback disabled or interrupted" if registry_metadata.get("fallback_disabled_or_interrupted") else "live registry fallback did not return this company"
+        degraded_reason = f"registry snapshot unavailable: {snapshot_error}; {fallback_note}"
+        for profile in profiles:
+            if profile.get("_missing_registry"):
+                profile["_registry_unavailable_reason"] = degraded_reason
 
     try:
         preflight = {"passed": True, **network_preflight()}
@@ -1427,7 +1438,7 @@ def main() -> None:
                 fact_metrics["third_party_news"] = news_metrics
             else:
                 reason = "company budget exhausted before third-party news" if remaining_after_site < 0.25 else "global budget reserved for terminalization"
-                news_metrics = {"enabled": str(os.environ.get("SIGNALPOST_THIRD_PARTY_NEWS", "1")).strip() != "0", "requests": 0, "bytes": 0, "candidates": 0, "verified": 0, "published": 0, "note": reason}
+                news_metrics = {"enabled": third_party_news_enabled(), "requests": 0, "bytes": 0, "candidates": 0, "verified": 0, "published": 0, "note": reason}
                 attach_third_party_news(enriched, [], news_metrics)
                 fact_metrics["third_party_news"] = news_metrics
             org = str(enriched.get("organisation_number") or "")
@@ -1449,7 +1460,7 @@ def main() -> None:
         if profile.get("_missing_registry"):
             _missing_registry_profile(profile, requested_modules)
             _attach_nav_evidence(profile, nav_index, nav_metadata, client=nav_live_client)
-            profile["run_metrics"] = {"requests": 0, "bytes": 0, "latencies_ms": [], "failure_kind": "absent_from_registry_snapshot"}
+            profile["run_metrics"] = {"requests": 0, "bytes": 0, "latencies_ms": [], "failure_kind": "registry_snapshot_unavailable" if profile.get("_registry_unavailable_reason") else "absent_from_registry_snapshot"}
             return profile, profile["run_metrics"]
         if budget_phase() == "hard":
             for module in fetch_modules:
@@ -1979,7 +1990,7 @@ def main() -> None:
         },
     }
     third_party_news_report: dict[str, Any] = {
-        "enabled": str(os.environ.get("SIGNALPOST_THIRD_PARTY_NEWS", "1")).strip() != "0",
+        "enabled": third_party_news_enabled(),
         "companies": 0,
         "items": 0,
         "requests": 0,

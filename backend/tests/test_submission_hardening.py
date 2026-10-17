@@ -20,7 +20,7 @@ from norway_company_agent.external.nav_jobs import load_index  # noqa: E402
 from norway_company_agent.registry.batch import profiles_from_bulk, read_organisation_inputs, terminal_envelope, validate_envelopes  # noqa: E402
 from scripts.analysis.envelope_audit import audit  # noqa: E402
 from scripts.analysis.website_state_report import build_report  # noqa: E402
-from scripts.run.run_competition_batch import _fresh_nav_index, _input_error_profile  # noqa: E402
+from scripts.run.run_competition_batch import _fresh_nav_index, _input_error_profile, _missing_registry_profile  # noqa: E402
 
 
 class SubmissionHardeningTests(unittest.TestCase):
@@ -114,6 +114,37 @@ class SubmissionHardeningTests(unittest.TestCase):
         self.assertEqual(envelope["state"], "submission_error")
         self.assertEqual({item["state"] for item in envelope["modules"].values()}, {"source_error"})
         self.assertTrue(validate_envelopes([envelope], 1)["passed"])
+
+    def test_blocked_snapshot_marks_unretrieved_fields_without_inventing_values(self) -> None:
+        # Fixture: Brreg snapshot URL blocked; no live fallback means identity,
+        # accounts, roles and company-site fields must remain explicit source
+        # errors, not ordinary absence or fabricated values.
+        profile = {
+            "organisation_number": "923609016",
+            "name": None,
+            "raw": {},
+            "_missing_registry": True,
+            "_registry_unavailable_reason": "registry snapshot unavailable: HTTP 403; live fallback disabled",
+            "evidence": {},
+        }
+        requested = ["registry", "accounting_obligation", "registry_live", "financials", "roles", "group", "locations", "website", "public_activity", "company_brief", "hiring"]
+        _missing_registry_profile(profile, requested)
+        envelope = terminal_envelope(
+            profile,
+            run_id="blocked-snapshot",
+            modules=requested,
+            started_at="2026-10-17T00:00:00Z",
+            completed_at="2026-10-17T00:00:01Z",
+        )
+        self.assertTrue(all(profile["evidence"][module]["status"] == "source_error" for module in requested))
+        self.assertTrue(all("registry snapshot unavailable" in profile["evidence"][module]["note"] for module in requested))
+        self.assertIn("legal_identity", envelope["unknown_areas"])
+        self.assertIn("official_website", envelope["unknown_areas"])
+        self.assertIn("hiring", envelope["unknown_areas"])
+        self.assertFalse(envelope["claims"])
+        self.assertIsNone(profile["name"])
+        self.assertEqual(profile["raw"], {})
+        self.assertIsNone(profile["evidence"]["website"].get("value"))
 
     def test_financial_claim_is_byte_identical_and_auditable(self) -> None:
         record = {"period": "2025", "currency": "NOK", "revenue": 12345}

@@ -52,6 +52,20 @@ STARTER_ENVELOPE_KEYS = (
     "profile",
 )
 STARTER_MODULE_KEYS = ("state", "retry_count", "final_timestamp")
+MISSING_REGISTRY_UNKNOWN_FIELDS = (
+    "legal_identity",
+    "company_brief",
+    "latest_annual_accounts",
+    "accounts_history",
+    "leadership",
+    "registered_workplaces",
+    "group_links",
+    "official_website",
+    "company_profiles",
+    "hiring",
+    "public_activity",
+    "public_brand",
+)
 STARTER_PROFILE_KEYS = (
     "organisation_number",
     "name",
@@ -950,6 +964,8 @@ def terminal_envelope(
     brief_value = brief_claim.get("value") if isinstance(brief_claim, dict) else None
     if isinstance(brief_value, dict):
         unknown_areas.extend(str(item) for item in brief_value.get("unknowns") or [])
+    if profile.get("_missing_registry"):
+        unknown_areas.extend(MISSING_REGISTRY_UNKNOWN_FIELDS)
     contract["unknown_areas"] = sorted(set(unknown_areas))
     return {
         "run_id": run_id,

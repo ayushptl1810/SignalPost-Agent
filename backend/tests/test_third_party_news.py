@@ -32,6 +32,7 @@ def _publisher_html(url: str, *, org: str = "923609016", address: str = "Main St
     return f"""<html><head><script type="application/ld+json">{{"@type":"NewsArticle","headline":"Signal Example opens a new office","datePublished":"2026-10-10","url":"{url}","description":"Signal Example AS published an update."}}</script></head><body><article><h1>Signal Example opens a new office</h1><time datetime="2026-10-10">10 October 2026</time><p>Signal Example AS, organisation number {org}, {address}, Oslo.</p></article></body></html>""".encode()
 
 
+@patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"})
 def test_owner_approved_sources_nominate_but_live_publisher_identity_is_required() -> None:
     # Fixture: S39 owner-approved GDELT/Google News RSS; search metadata is never evidence.
     gdelt_url = "https://publisher-a.no/news/signal-example-office"
@@ -173,6 +174,7 @@ def test_google_rss_nomination_fetch_uses_owner_approved_search_exception() -> N
     assert calls[0]["honour_robots"] is False
 
 
+@patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"})
 def test_rate_limited_connector_opens_after_repeated_failures_but_other_connector_continues() -> None:
     # Fixture: P3 per-connector circuit breaker; a 429 stops that connector's
     # second-stage work but does not disable the other approved source.
@@ -196,6 +198,7 @@ def test_rate_limited_connector_opens_after_repeated_failures_but_other_connecto
     assert metrics["circuit_breaker"]["google_news_rss"]["open"] is True
 
 
+@patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"})
 def test_run_scoped_connector_breaker_does_not_repeat_an_unavailable_source() -> None:
     # Fixture: S39 GDELT endpoint timeout observed in the live run; the
     # connector must stop globally after the per-connector failure threshold
@@ -236,6 +239,23 @@ def test_kill_switch_is_a_complete_noop_and_robots_is_a_hard_block() -> None:
         document, metrics = third_party_news._fetch_bytes("https://publisher.no/news/item", timeout=1.0)
     assert document is None
     assert metrics["blocked"] is True
+
+
+def test_zero_yield_s39_connectors_are_off_by_default() -> None:
+    # Fixture: S39 live report recorded zero verified/published items for 361
+    # requests; only SIGNALPOST_THIRD_PARTY_NEWS=1 may opt the connectors in.
+    old = os.environ.pop("SIGNALPOST_THIRD_PARTY_NEWS", None)
+    try:
+        with patch.object(third_party_news, "_search_gdelt") as gdelt, patch.object(third_party_news, "_search_google") as google:
+            items, metrics = third_party_news.collect_third_party_news(_profile())
+        gdelt.assert_not_called()
+        google.assert_not_called()
+        assert items == []
+        assert metrics["enabled"] is False
+        assert metrics["note"] == "SIGNALPOST_THIRD_PARTY_NEWS=0 (default off)"
+    finally:
+        if old is not None:
+            os.environ["SIGNALPOST_THIRD_PARTY_NEWS"] = old
 
 
 def test_qualified_item_keeps_publisher_hash_span_and_source_in_envelope() -> None:

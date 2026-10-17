@@ -44,7 +44,7 @@ Useful flags and environment overrides:
 | `--g4-name-variants` | `SIGNALPOST_G4_NAME_VARIANTS=1` | Opt into bounded name variants |
 | `--candidate-fagfolkguiden` | — | Opt into the candidate-only source |
 | — | `SIGNALPOST_REGISTRY_LIVE_FALLBACK=0` | Disable live Brreg fallback |
-| — | `SIGNALPOST_THIRD_PARTY_NEWS=0` | Disable approved third-party dated news |
+| — | `SIGNALPOST_THIRD_PARTY_NEWS=1` | Enable approved third-party dated news (default off; `0` is a no-op) |
 
 The default command is keyless and costs `$0`. Every published fact carries a
 source URL, retrieval time, content hash, and claim span when the full contract

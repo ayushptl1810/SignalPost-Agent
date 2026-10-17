@@ -65,7 +65,7 @@
       "attribution_required": true,
       "approved_by": "owner (decision recorded for S39)",
       "approved_on": "2026-10-17",
-      "notes": "Owner-approved for dated_news only on 2026-10-17 despite Google News robots.txt disallowing /. The bounded RSS request is nomination-only; Google wrapper links are resolved through the safe fetcher, then the publisher page is live-fetched with robots enforced and identity-checked before publication. No RSS title, snippet or feed body is published as evidence. Disable with SIGNALPOST_THIRD_PARTY_NEWS=0."
+      "notes": "Owner-approved for dated_news only on 2026-10-17 despite Google News robots.txt disallowing /. The bounded RSS request is nomination-only; Google wrapper links are resolved through the safe fetcher, then the publisher page is live-fetched with robots enforced and identity-checked before publication. No RSS title, snippet or feed body is published as evidence. S39 yielded zero verified/published items for 361 bounded requests, so default is off; set SIGNALPOST_THIRD_PARTY_NEWS=1 to enable (0 is a complete no-op)."
     },
     {
       "connector_id": "gdelt_news",
@@ -78,7 +78,7 @@
       "attribution_required": true,
       "approved_by": "owner (decision recorded for S39)",
       "approved_on": "2026-10-17",
-      "notes": "Owner-approved for dated_news only. GDELT results nominate publisher URLs; SignalPost live-fetches and identity-checks the publisher article before publication. No GDELT result metadata is published as evidence. Disable with SIGNALPOST_THIRD_PARTY_NEWS=0."
+      "notes": "Owner-approved for dated_news only. GDELT results nominate publisher URLs; SignalPost live-fetches and identity-checks the publisher article before publication. No GDELT result metadata is published as evidence. S39 yielded zero verified/published items for 361 bounded requests, so default is off; set SIGNALPOST_THIRD_PARTY_NEWS=1 to enable (0 is a complete no-op)."
     }
   ]
 }

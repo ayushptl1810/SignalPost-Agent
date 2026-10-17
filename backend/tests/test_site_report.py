@@ -49,6 +49,73 @@ class SiteReportTests(unittest.TestCase):
         self.assertIn('"organisation_number":"910000000"', report)
         self.assertIn('"organisation_number":"910000300"', report)
 
+    def test_builderr_viewer_stacks_every_control_at_375px_without_page_overflow(self) -> None:
+        # Fixture: S39 planner screenshot out/s39-viewer-300-375.png; the
+        # 375px viewport must use the same full-width controls as the sample
+        # prototype instead of clipping the filter row.
+        report = build_report([{
+            "organisation_number": "912345678",
+            "profile": {"name": "Example AS"},
+            "claims": [],
+            "evidence": [],
+        }])
+        self.assertIn("@media (max-width:520px)", report)
+        self.assertIn(".toolbar { display:flex; flex-direction:column", report)
+        self.assertIn(".toolbar label,.toolbar input,.toolbar select,.toolbar button { width:100%; }", report)
+        self.assertIn(".compare-table-wrap { overflow-x:auto; max-width:100%; min-width:0; }", report)
+        self.assertIn(".layout,.panel,.company-view { min-width:0; }", report)
+
+    def test_viewer_uses_one_coverage_definition_and_humanizes_unknowns(self) -> None:
+        # Fixture: S39 smoke-100 row 935095190 has no verified website; its
+        # raw unknown keys must become labelled, reasoned viewer content while
+        # the five-area badge comes from the same coverage function.
+        import json
+
+        smoke = Path(__file__).parents[1] / "submission" / "smoke-100" / "envelopes.full.jsonl"
+        rows = [json.loads(line) for line in smoke.read_text(encoding="utf-8").splitlines() if line.strip()]
+        report = build_report(rows)
+        self.assertIn("const UNKNOWN_LABELS =", report)
+        self.assertIn("const coverage = company =>", report)
+        self.assertNotIn("function filled(company)", report)
+        for label in (
+            "Company profiles on other platforms",
+            "Group links",
+            "Hiring signal",
+            "Company website",
+            "Recent public activity",
+            "Brand description",
+            "Registered workplaces",
+        ):
+            self.assertIn(label, report)
+        self.assertIn("not found", report)
+        self.assertIn("not published", report)
+        self.assertIn("not retrieved", report)
+
+    def test_viewer_formats_check_timestamps_but_keeps_financial_periods(self) -> None:
+        # Fixture: S39 synthesis period sentence; a checked-at timestamp is a
+        # UI date, while a filing period remains the exact period-end value.
+        row = {
+            "organisation_number": "912345678",
+            "profile": {"name": "Example AS"},
+            "claims": [{
+                "field": "company_brief",
+                "availability": "available",
+                "value": {"areas": {"company_brief": {"period_sentence": "Evidence checked through 2026-10-17T11:45:16.702652Z", "changed_sentence": "No change", "unknown_sentence": "None", "evidence_ids": []}}},
+                "evidence_ids": [],
+            }, {
+                "field": "latest_annual_accounts",
+                "availability": "available",
+                "value": {"period": "2025-12-31", "currency": "NOK", "account_type": "SELSKAP"},
+                "evidence_ids": [],
+            }],
+            "evidence": [],
+        }
+        report = build_report([row])
+        self.assertIn("const formatPeriodText =", report)
+        self.assertIn("getUTCDate()", report)
+        self.assertIn("'Oct'", report)
+        self.assertIn("2025-12-31", report)
+
     def test_section_completeness_flags_registry_fact_loss(self) -> None:
         row = {
             "organisation_number": "912345678",
