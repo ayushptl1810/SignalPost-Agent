@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 from scrapy.exceptions import IgnoreRequest
 
 from .crawl_events import error_page_event, extract_page_event
-from .website import USER_AGENT, _priority_links, assert_public_url, normalize_homepage
+from .website import USER_AGENT, _priority_links, assert_public_url, network_failure_class, normalize_homepage
 
 
 class PublicNetworkMiddleware:
@@ -184,11 +184,20 @@ class SignalpostWebsiteSpider(scrapy.Spider):
             return
         if request.meta.get("page_kind") == "homepage":
             self._record_company_completion(request)
+        error = failure.getErrorMessage()
+        failure_class = network_failure_class(getattr(failure, "value", None))
+        if "did not resolve" in error.casefold() or "nxdomain" in error.casefold():
+            status = "not_found"
+        elif failure_class == "transient" or any(term in error.casefold() for term in ("timed out", "temporary failure", "servfail", "connection reset")):
+            status = "failed"
+        else:
+            status = "source_error"
         yield error_page_event(
             organisation_number=request.meta["organisation_number"],
             requested_url=request.meta["requested_url"],
             page_kind=request.meta["page_kind"],
-            error=failure.getErrorMessage(),
+            error=error,
+            status=status,
         )
 
     def _record_company_completion(self, request):

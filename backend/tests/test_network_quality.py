@@ -18,10 +18,10 @@ from norway_company_agent.web.website import (  # noqa: E402
 
 
 class NetworkQualityTests(unittest.TestCase):
-    def test_dns_failure_is_failed_not_blocked(self) -> None:
+    def test_dns_failure_is_not_found_not_blocked(self) -> None:
         with patch("norway_company_agent.web.website.socket.getaddrinfo", side_effect=socket.gaierror("no DNS")):
             record, metrics = fetch_website("https://missing.example", timeout=1)
-        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["status"], "not_found")
         self.assertEqual(metrics["failure_kind"], "resolution")
 
     def test_preflight_aborts_when_known_host_cannot_resolve(self) -> None:

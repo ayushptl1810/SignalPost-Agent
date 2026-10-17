@@ -77,12 +77,12 @@ class InCandidateRetryTests(unittest.TestCase):
 
     def test_permanent_failure_is_not_retried(self) -> None:
         permanent = (
-            evidence("website", "failed", "registry_linked_company_website", "https://missing.example/", note="NXDOMAIN"),
+            evidence("website", "not_found", "registry_linked_company_website", "https://missing.example/", note="NXDOMAIN"),
             {"requests": 1, "bytes": 0, "latencies_ms": [1], "failure_kind": "resolution", "failure_class": "permanent"},
         )
         with patch.object(website_module, "_fetch_website_once", return_value=permanent) as fetch, patch.object(website_module.time, "sleep"):
             result, metrics = website_module.fetch_website("https://missing.example/", timeout=1.0)
-        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["status"], "not_found")
         self.assertEqual(fetch.call_count, 1)
         self.assertEqual(metrics["retry_count"], 0)
 

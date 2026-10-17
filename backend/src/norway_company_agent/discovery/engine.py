@@ -192,10 +192,10 @@ def _candidate_failure_reason(candidate: dict[str, Any]) -> str | None:
         status_code = int(candidate.get("status_code") or 0)
     except (TypeError, ValueError):
         status_code = 0
-    if website_status == "not_found" or status_code in {404, 410}:
-        return "http_404_410"
     if candidate.get("failure_kind") == "resolution" and candidate.get("failure_class") != "transient":
         return "nxdomain"
+    if website_status == "not_found" or status_code in {404, 410}:
+        return "http_404_410"
     if candidate.get("failure_kind") == "connect":
         return "connect"
     if candidate.get("failure_kind") == "timeout" or candidate.get("homepage_timed_out"):

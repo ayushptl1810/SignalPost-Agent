@@ -48,7 +48,22 @@ def source_strings(body: bytes | str) -> tuple[str, str, list[str]]:
         parser.feed(raw)
     except Exception:  # noqa: BLE001 - malformed HTML is still auditable as raw text
         pass
-    return raw, _normalise(" ".join(parser.text)), [_normalise(item) for item in parser.attributes if _normalise(item)]
+    # RSS/Atom feeds commonly put HTML article bodies inside CDATA.  The outer
+    # HTMLParser intentionally treats that payload as a declaration, so parse
+    # each CDATA body once more before checking a published verbatim span.
+    cdata_text: list[str] = []
+    cdata_attributes: list[str] = []
+    for payload in re.findall(r"<!\[CDATA\[(.*?)\]\]>", raw, flags=re.DOTALL | re.IGNORECASE):
+        nested = _VisiblePage()
+        try:
+            nested.feed(payload)
+        except Exception:  # noqa: BLE001 - malformed embedded HTML is still auditable as text
+            pass
+        cdata_text.extend(nested.text)
+        cdata_attributes.extend(nested.attributes)
+    visible = _normalise(" ".join([*parser.text, *cdata_text]))
+    attributes = [_normalise(item) for item in [*parser.attributes, *cdata_attributes] if _normalise(item)]
+    return raw, visible, attributes
 
 
 def span_is_verbatim(span: Any, body: bytes | str) -> bool:

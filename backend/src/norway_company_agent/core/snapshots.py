@@ -23,9 +23,12 @@ class SnapshotFetcher:
         if "raw_json" in item:
             raw = str(item["raw_json"]).encode("utf-8")
             body = json.loads(raw)
-        else:
+        elif item.get("body") is not None:
             body = item.get("body")
             raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        else:
+            body = None
+            raw = b""
         return FetchResult(
             url=url,
             status=status,
@@ -33,7 +36,7 @@ class SnapshotFetcher:
             bytes_received=len(raw),
             body=body if status == 200 else None,
             error=None if status == 200 else f"HTTP {status}",
-            content_sha256=hashlib.sha256(raw).hexdigest(),
+            content_sha256=hashlib.sha256(raw).hexdigest() if raw else None,
             retrieved_at=item.get("retrieved_at") or self.snapshot.get("retrieved_at"),
             effective_at=item.get("effective_at") or self.snapshot.get("effective_at"),
         )

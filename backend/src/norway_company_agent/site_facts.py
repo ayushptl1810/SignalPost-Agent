@@ -39,7 +39,7 @@ MONTHS = {**NORWEGIAN_MONTHS, **{name: number for number, name in enumerate(
 
 CAREER_TERMS = (
     "karriere", "career", "jobb", "jobs", "ledige-stillinger", "ledigestillinger",
-    "stillinger", "stilling", "jobb-hos-oss", "job-hos-oss",
+    "ledige-stillingar", "stillinger", "stilling", "jobb-hos-oss", "job-hos-oss", "jobbe-hos",
 )
 CAREER_HEADING_TERMS = (
     "karriere", "career", "jobb", "jobs", "job", "stilling", "stillinger", "vacancy", "vacancies",
@@ -54,9 +54,11 @@ NEWS_SEGMENTS = {
     "pressemeldinger", "siste-nytt", "artikler", "artikkel", "nyhetsarkiv", "innsikt",
 }
 NEWS_SKIP_SEGMENTS = {"side", "page", "kategori", "category", "tag", "author", "feed", "arkiv"}
+NEWS_SUBDOMAIN_PREFIXES = {"blog", "nyheter", "news"}
 ACTIVITY_BLOCKED_SLUGS = {
-    "about", "about-us", "om-oss", "kontakt", "kontakt-oss", "personvern", "privacy",
+    "about", "about-us", "om", "om-oss", "kontakt", "kontakt-oss", "personvern", "privacy",
     "hei-verden", "hello-world", "cookie", "cookies", "vilkar", "terms", "contact",
+    "karriere", "career", "careers", "jobb", "jobs", "ledige-stillinger", "stillinger", "stilling",
     # Catalogue pages in site-wide feeds are not news (S29 live: Ischebeck /produkter/...).
     "produkter", "produkt", "products", "product", "tjenester", "services", "shop", "butikk", "nettbutikk",
 }
@@ -344,15 +346,47 @@ def _is_recognized_ats_url(url: str) -> bool:
 def _job_url_allowed(page_url: str, candidate: str) -> bool:
     try:
         parsed = urllib.parse.urlparse(candidate)
-        if parsed.scheme != "https":
+        if parsed.scheme not in {"http", "https"}:
             return False
     except (TypeError, ValueError):
         return False
-    return _same_site(page_url, candidate) or _is_recognized_ats_url(candidate)
+    return _same_site(page_url, candidate) or (parsed.scheme == "https" and _is_recognized_ats_url(candidate))
 
 
 def _job_page_is_career_url(url: str) -> bool:
-    return _path_has_term(url, CAREER_TERMS)
+    path = urllib.parse.unquote(urllib.parse.urlparse(url).path.casefold())
+    for segment in (part for part in path.split("/") if part):
+        slug = re.sub(r"[^a-z0-9æøå]+", "-", segment).strip("-")
+        tokens = [token for token in slug.split("-") if token]
+        if slug in {"karriere", "career", "careers", "jobb", "jobs", "ledige-stillinger", "ledigestillinger", "ledige-stillingar", "stillinger", "stilling", "jobb-hos-oss", "job-hos-oss"}:
+            return True
+        if "stilling" in tokens or "stillinger" in tokens:
+            return True
+        if len(tokens) >= 2 and tokens[0] in {"jobbe", "job", "jobb"} and tokens[1] == "hos":
+            return True
+    return False
+
+
+def _career_anchor_label(value: Any) -> bool:
+    normalized = " ".join(BeautifulSoup(str(value or ""), "lxml").get_text(" ", strip=True).casefold().split())
+    return bool(re.search(
+        r"\b(?:jobb\s+i|jobb\s+hos|bli\s+med\s+p[åa]\s+laget|ledige\s+stillinger|ledige\s+stillingar|jobbe\s+hos|join\s+us|"
+        r"join\s+our\s+team|work\s+with\s+us|careers?|karriere|jobs?)\b",
+        normalized,
+        re.I,
+    ))
+
+
+def _is_career_link(url: str, label: Any = "") -> bool:
+    return _job_page_is_career_url(url) or _career_anchor_label(label)
+
+
+def _career_subdomain_candidates(base_url: str) -> list[str]:
+    parsed = urllib.parse.urlparse(base_url)
+    domain = safe_web.registered_domain(base_url)
+    if not parsed.scheme or not domain:
+        return []
+    return [f"{parsed.scheme}://{prefix}.{domain}/" for prefix in ("career", "careers", "jobs", "karriere")]
 
 
 def _same_site(base_url: str, candidate: str) -> bool:
@@ -389,6 +423,90 @@ def _activity_url_allowed(url: str) -> bool:
     return slug not in ACTIVITY_LISTING_SLUGS and slug not in ACTIVITY_PLACEHOLDER_TITLES
 
 
+def _news_subdomain(url: str, base_url: str | None = None) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        domain = safe_web.registered_domain(url)
+        if not host or not domain or not host.endswith("." + domain):
+            return False
+        if base_url and safe_web.registered_domain(base_url) != domain:
+            return False
+        prefix = host[: -(len(domain) + 1)]
+        return prefix in NEWS_SUBDOMAIN_PREFIXES
+    except (TypeError, ValueError):
+        return False
+
+
+def _news_article_url_shape(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    segments = [unescape(segment).casefold() for segment in parsed.path.split("/") if segment]
+    if _news_subdomain(url):
+        return bool(segments and segments[-1] not in NEWS_SKIP_SEGMENTS and segments[-1] not in ACTIVITY_LISTING_SLUGS)
+    for index, segment in enumerate(segments):
+        if segment not in NEWS_SEGMENTS:
+            continue
+        tail = segments[index + 1:]
+        if not tail or tail[0] in NEWS_SKIP_SEGMENTS or tail[-1] in NEWS_SKIP_SEGMENTS:
+            continue
+        if tail[-1] in ACTIVITY_LISTING_SLUGS or tail[-1] in ACTIVITY_PLACEHOLDER_TITLES:
+            continue
+        return True
+    # Existing first-party sites also use date-shaped WordPress URLs without a
+    # literal news slug; these remain article-shaped, while static pages do not.
+    return bool(re.search(r"/(20\d{2})/\d{1,2}/\d{1,2}/[^/]+/?$", parsed.path))
+
+
+def _feed_url_allowed(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    segments = [unescape(segment).casefold() for segment in parsed.path.split("/") if segment]
+    if any("comment" in segment for segment in segments):
+        return False
+    query = urllib.parse.parse_qs(parsed.query)
+    return not any("comment" in value.casefold() for values in query.values() for value in values)
+
+
+def _news_subdomain_candidates(base_url: str) -> list[str]:
+    try:
+        parsed = urllib.parse.urlparse(base_url)
+        domain = safe_web.registered_domain(base_url)
+    except (TypeError, ValueError):
+        return []
+    if not parsed.scheme or not domain:
+        return []
+    return [f"{parsed.scheme}://{prefix}.{domain}/" for prefix in ("blog", "nyheter", "news")]
+
+
+def _later_year_claim(text: Any, parsed: str) -> bool:
+    try:
+        published_year = int(str(parsed)[:4])
+    except (TypeError, ValueError):
+        return False
+    value = str(text or "")
+    years = [match.group("year") or match.group("year_name") for match in DATE_RE.finditer(value)]
+    years.extend(match.group(0)[:4] for match in ISO_DATE_RE.finditer(value))
+    # A bare year in a title or body is often a forward-looking topic (for
+    # example, Asker Marina's 2026--2027 winter guidance).  Only a year
+    # explicitly introduced as a publication/date line proves that the source
+    # date is wrong when no complete date is present.
+    years.extend(
+        match.group(1)
+        for match in re.finditer(
+            r"\b(?:published|posted|date|dato|publisert|utgitt|released|release)\b[^\d]{0,24}(20\d{2})\b",
+            value,
+            re.I,
+        )
+    )
+    return any(int(year) > published_year for year in years if year)
+
+
+def _activity_article_shape_allowed(url: str) -> bool:
+    if _news_article_url_shape(url):
+        return True
+    segments = [unescape(segment).casefold() for segment in urllib.parse.urlparse(url).path.split("/") if segment]
+    return bool(set(segments) & {"prosjekt", "prosjekter", "project", "projects", "press-room"})
+
+
 def _activity_is_nav_or_placeholder(title: str, claim_span: str) -> bool:
     if title.casefold().strip() in ACTIVITY_PLACEHOLDER_TITLES:
         return True
@@ -409,12 +527,24 @@ def _activity_fallback_title(soup: BeautifulSoup) -> str | None:
     return None
 
 
-def _activity_item(title: Any, parsed: str, url: str, claim: Any, *, source_class: str, extraction_method: str = "html_text_span", fallback_title: str | None = None, published_at: str | None = None, date_span: Any = None, source_url: str | None = None) -> dict[str, Any] | None:
+def _activity_item(title: Any, parsed: str, url: str, claim: Any, *, source_class: str, extraction_method: str = "html_text_span", fallback_title: str | None = None, published_at: str | None = None, date_span: Any = None, source_url: str | None = None, source_proves_article: bool = False) -> dict[str, Any] | None:
     clean_title = _clean_sentence(title, limit=120)
     if _title_is_date_only(clean_title):
         clean_title = _clean_sentence(fallback_title, limit=120)
     claim_span = _clean_claim_span(claim or clean_title)
-    if not clean_title or _title_is_date_only(clean_title) or not parsed or not url or not _activity_url_allowed(url) or not claim_span:
+    if " | " in claim_span:
+        # A number of CMS templates join the page title to navigation text with
+        # pipes.  Keep the first source fragment instead of publishing that
+        # composed page-furniture span.
+        claim_span = claim_span.split(" | ", 1)[0].strip()
+    if not clean_title or _title_is_date_only(clean_title) or not parsed or not url or not _activity_url_allowed(url) or (not source_proves_article and not _activity_article_shape_allowed(url)) or not claim_span:
+        return None
+    try:
+        if date.fromisoformat(str(parsed)) > datetime.now(timezone.utc).date():
+            return None
+    except (TypeError, ValueError):
+        return None
+    if _later_year_claim(claim_span, parsed) or _later_year_claim(clean_title, parsed):
         return None
     if _activity_is_nav_or_placeholder(clean_title, claim_span):
         return None
@@ -459,7 +589,7 @@ def _activity_from_jsonld(node: dict[str, Any], page_url: str, *, source_class: 
     if not _same_site(page_url, url):
         return None
     title = _clean_sentence(node.get("headline") or node.get("name") or node.get("title"))
-    return _activity_item(title, parsed, url, node.get("description") or title, source_class=source_class, extraction_method="html_jsonld", fallback_title=fallback_title, published_at=published_at, date_span=raw_published, source_url=page_url)
+    return _activity_item(title, parsed, url, node.get("description") or title, source_class=source_class, extraction_method="html_jsonld", fallback_title=fallback_title, published_at=published_at, date_span=raw_published, source_url=page_url, source_proves_article=bool(node.get("datePublished")))
 
 
 def _activity_from_visible(soup: BeautifulSoup, page_url: str, text: str, *, source_class: str = "company_owned", fallback_title: str | None = None) -> list[dict[str, Any]]:
@@ -487,12 +617,14 @@ def _activity_from_visible(soup: BeautifulSoup, page_url: str, text: str, *, sou
     return found
 
 
-def _article_date_ladder(soup: BeautifulSoup, page_url: str) -> tuple[str | None, str | None, str]:
+def _article_date_ladder(soup: BeautifulSoup, page_url: str) -> tuple[str | None, str | None, str, str | None]:
     """Return date, source timestamp and extraction method in the required order."""
     meta = soup.select_one('meta[property="article:published_time"], meta[name="article:published_time"]')
     if meta and meta.get("content"):
         raw = str(meta.get("content"))
-        return parse_date(raw), parse_datetime(raw), "article_page:meta_published_time"
+        parsed = parse_date(raw)
+        if parsed and date.fromisoformat(parsed) <= datetime.now(timezone.utc).date():
+            return parsed, parse_datetime(raw), "article_page:meta_published_time", raw
     for node in _jsonld_values(_jsonld_from_html(soup)):
         kinds = node.get("@type") or node.get("type") or [] if isinstance(node, dict) else []
         kinds = {str(item).casefold() for item in (kinds if isinstance(kinds, list) else [kinds])}
@@ -500,21 +632,51 @@ def _article_date_ladder(soup: BeautifulSoup, page_url: str) -> tuple[str | None
             continue
         raw = node.get("datePublished") or node.get("dateCreated")
         if raw:
-            return parse_date(raw), parse_datetime(raw), "article_page:jsonld_datePublished"
+            parsed = parse_date(raw)
+            if parsed and date.fromisoformat(parsed) <= datetime.now(timezone.utc).date():
+                return parsed, parse_datetime(raw), "article_page:jsonld_datePublished", str(raw)
+    meta_candidates: list[tuple[str, str]] = []
+    og = soup.select_one('meta[property="og:article:published_time"]')
+    if og and og.get("content"):
+        meta_candidates.append((str(og.get("content")), "article_page:og_article_published_time"))
+    for node in soup.select('[itemprop~="datePublished"]'):
+        raw = node.get("content") or node.get("datetime") or node.get_text(" ", strip=True)
+        if raw:
+            meta_candidates.append((str(raw), "article_page:itemprop_datePublished"))
+    named = {
+        "date": "article_page:meta_date",
+        "publish-date": "article_page:meta_publish_date",
+        "dcterms.created": "article_page:meta_dcterms_created",
+        "dc.date.issued": "article_page:meta_dc_date_issued",
+    }
+    for node in soup.find_all("meta"):
+        name = str(node.get("name") or node.get("property") or "").casefold().strip()
+        if name in named and node.get("content"):
+            meta_candidates.append((str(node.get("content")), named[name]))
+    for raw, method in meta_candidates:
+        parsed = parse_date(raw)
+        if parsed and date.fromisoformat(parsed) <= datetime.now(timezone.utc).date():
+            return parsed, parse_datetime(raw), method, raw
     for node in soup.select("article time[datetime], main time[datetime]"):
         raw = str(node.get("datetime") or "")
         if raw:
-            return parse_date(raw), parse_datetime(raw), "article_page:time_datetime"
+            parsed = parse_date(raw)
+            if parsed and date.fromisoformat(parsed) <= datetime.now(timezone.utc).date():
+                return parsed, parse_datetime(raw), "article_page:time_datetime", raw
     prefix = " ".join(soup.get_text(" ", strip=True).split())[:1500]
     match = DATE_RE.search(prefix)
     if match:
         raw = match.group(0)
-        return parse_date(raw), parse_datetime(raw), "article_page:norwegian_text_date"
+        parsed = parse_date(raw)
+        if parsed and date.fromisoformat(parsed) <= datetime.now(timezone.utc).date():
+            return parsed, parse_datetime(raw), "article_page:norwegian_text_date", raw
     path_match = re.search(r"/(20\d{2})/(\d{1,2})/(\d{1,2})(?:/|$)", urllib.parse.urlparse(page_url).path)
     if path_match:
         raw = f"{path_match.group(1)}-{int(path_match.group(2)):02d}-{int(path_match.group(3)):02d}"
-        return parse_date(raw), parse_datetime(raw), "article_page:url_date"
-    return None, None, ""
+        parsed = parse_date(raw)
+        if parsed and date.fromisoformat(parsed) <= datetime.now(timezone.utc).date():
+            return parsed, parse_datetime(raw), "article_page:url_date", raw
+    return None, None, "", None
 
 
 def parse_activity_html(html: str | bytes, url: str, *, source_class: str = "company_owned", soup: BeautifulSoup | None = None) -> list[dict[str, Any]]:
@@ -526,25 +688,32 @@ def parse_activity_html(html: str | bytes, url: str, *, source_class: str = "com
     found = [item for node in _jsonld_values(json_ld) if (item := _activity_from_jsonld(node, url, source_class=source_class, fallback_title=fallback_title))]
     text = " ".join(soup.get_text(" ", strip=True).split())
     found.extend(_activity_from_visible(soup, url, text, source_class=source_class, fallback_title=fallback_title))
-    ladder_date, ladder_published, ladder_method = _article_date_ladder(soup, url)
+    ladder_date, ladder_published, ladder_method, ladder_span = _article_date_ladder(soup, url)
     if not found:
         parsed, published_at, extraction_method = ladder_date, ladder_published, ladder_method
         if published_at and parsed:
             page_title = _activity_fallback_title(soup)
-            item = _activity_item(page_title, parsed, url, text, source_class=source_class, extraction_method=extraction_method or "html_text_span", published_at=published_at, date_span=published_at, source_url=url)
+            item = _activity_item(page_title, parsed, url, text, source_class=source_class, extraction_method=extraction_method or "html_text_span", published_at=published_at, date_span=ladder_span or published_at, source_url=url)
             if item:
                 found.append(item)
     return _dedupe_items(found, keys=("date", "url", "title"))
 
 
 def parse_activity_feed(raw: str | bytes, url: str, *, source_class: str = "company_owned") -> list[dict[str, Any]]:
+    if not _feed_url_allowed(url):
+        return []
     soup = BeautifulSoup(raw, "xml")
     found: list[dict[str, Any]] = []
     for item in soup.find_all(["item", "entry"]):
         title = _clean_sentence(item.find("title").get_text(" ", strip=True) if item.find("title") else "")
         date_names = ("pubDate", "published") if item.name == "item" else ("published", "updated")
-        date_node = next((item.find(name) for name in date_names if item.find(name)), None)
-        date_value = date_node.get_text(" ", strip=True) if date_node else ""
+        date_value = ""
+        for date_name in date_names:
+            date_node = item.find(date_name)
+            candidate = date_node.get_text(" ", strip=True) if date_node else ""
+            if parse_date(candidate):
+                date_value = candidate
+                break
         published_at = parse_datetime(date_value)
         parsed = parse_date(date_value)
         if not parsed:
@@ -555,7 +724,7 @@ def parse_activity_feed(raw: str | bytes, url: str, *, source_class: str = "comp
         if not _same_site(url, link):
             continue
         description = item.find("description") or item.find("summary")
-        activity = _activity_item(title, parsed, link, description.get_text(" ", strip=True) if description else title, source_class=source_class, extraction_method="feed_xml", published_at=published_at, date_span=date_value, source_url=url)
+        activity = _activity_item(title, parsed, link, description.get_text(" ", strip=True) if description else title, source_class=source_class, extraction_method="feed_xml", published_at=published_at, date_span=date_value, source_url=url, source_proves_article=True)
         if activity:
             found.append(activity)
     return _dedupe_items(found, keys=("date", "url", "title"))
@@ -583,7 +752,7 @@ def parse_activity_wp_json(raw: str | bytes, url: str, *, source_class: str = "c
         target = entry.get("link") or url
         if not parsed or not _same_site(url, str(target)):
             continue
-        item = _activity_item(title, parsed, str(target), title, source_class=source_class, extraction_method="feed_xml", published_at=published_at, date_span=date_value, source_url=url)
+        item = _activity_item(title, parsed, str(target), title, source_class=source_class, extraction_method="wp_json", published_at=published_at, date_span=date_value, source_url=url, source_proves_article=True)
         if item:
             found.append(item)
     return _dedupe_items(found, keys=("date", "url", "title"))
@@ -591,7 +760,7 @@ def parse_activity_wp_json(raw: str | bytes, url: str, *, source_class: str = "c
 
 def _path_has_news_segment(url: str) -> bool:
     segments = [unescape(part).casefold() for part in urllib.parse.urlparse(url).path.split("/") if part]
-    return any(segment in NEWS_SEGMENTS for segment in segments) and not any(segment in NEWS_SKIP_SEGMENTS for segment in segments)
+    return (_news_subdomain(url) or any(segment in NEWS_SEGMENTS for segment in segments)) and not any(segment in NEWS_SKIP_SEGMENTS for segment in segments)
 
 
 def parse_sitemap_article_urls(raw: str | bytes, url: str, *, limit: int = 4) -> list[str]:
@@ -613,14 +782,13 @@ def parse_sitemap_career_urls(raw: str | bytes, url: str, *, limit: int = 8) -> 
     """Return career-shaped sitemap URLs; sitemap metadata is intentionally ignored."""
     soup = BeautifulSoup(raw, "xml")
     found: list[str] = []
-    career_segments = {term.casefold() for term in CAREER_TERMS}
     for node in soup.find_all("url"):
         loc = node.find("loc")
         target = loc.get_text(" ", strip=True) if loc else ""
         if not target or not _same_site(url, target):
             continue
         segments = [unescape(part).casefold() for part in urllib.parse.urlparse(target).path.split("/") if part][:2]
-        if not any(segment in career_segments or any(term in segment for term in career_segments) for segment in segments):
+        if not _job_page_is_career_url("/" + "/".join(segments)):
             continue
         normalized = urllib.parse.urlunparse(urllib.parse.urlparse(target)._replace(fragment=""))
         if normalized not in found:
@@ -822,7 +990,7 @@ def _career_page_candidate(document: dict[str, Any], *, base_url: str) -> dict[s
     status_code = _career_status_code(document)
     if status_code is not None and not 200 <= status_code < 300:
         return None
-    if not _job_page_is_career_url(final_url) or not _job_url_allowed(base_url, final_url):
+    if not (_job_page_is_career_url(final_url) or document.get("_career_candidate")) or not _job_url_allowed(base_url, final_url):
         return None
     raw = document.get("raw") or document.get("html") or ""
     content_hash = str(document.get("content_sha256") or "")
@@ -831,6 +999,12 @@ def _career_page_candidate(document: dict[str, Any], *, base_url: str) -> dict[s
         content_hash = hashlib.sha256(raw_bytes).hexdigest()
     title = _clean_sentence(document.get("h1") or document.get("title") or "")
     headings: list[str] = [title] if title else []
+    # Discovery stores metadata-only pages without their raw HTML.  Preserve
+    # both the visible slogan and the page title for the existing career
+    # heading gate (real page: ConnectXnet /ledige-stillinger/).
+    page_title = _clean_sentence(document.get("title") or "")
+    if page_title and page_title not in headings:
+        headings.append(page_title)
     if raw:
         soup = _parse_soup(raw)
         heading_nodes = [*soup.select("h1"), *(soup.select("h2")[:6])]
@@ -1133,7 +1307,13 @@ def extract_company_brief(profile: dict[str, Any], website: dict[str, Any] | Non
     registry_text = f"Registrert i {municipality or 'ukjent kommune'}."
     if industry and industry.casefold() not in {"uoppgitt", "ikke oppgitt", "not reported"}:
         registry_text = f"{registry_text} Bransje: {industry}."
-    parts = [{"text": registry_text, "source_class": "official_registry", "source_url": "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv", "claim_span": registry_text, "kind": "registry", "extraction_method": "registry_json"}]
+    registry_evidence = profile.get("evidence") or {}
+    registry_record = registry_evidence.get("registry_live") or registry_evidence.get("registry") or {}
+    registry_source_url = str(registry_record.get("source_url") or "")
+    if not registry_source_url:
+        registry_source_url = f"https://data.brreg.no/enhetsregisteret/api/enheter/{_company_org_number(profile)}"
+    registry_claim_span = str(registry_record.get("claim_span") or "")[:1000] or registry_text
+    parts = [{"text": registry_text, "source_class": "official_registry", "source_url": registry_source_url, "claim_span": registry_claim_span, "kind": "registry", "extraction_method": "registry_json"}]
     site_value = (website or {}).get("value") or {}
     site_url = str(site_value.get("final_url") or (website or {}).get("source_url") or "")
     candidates = _brief_candidates(website or {}, base_url=site_url)
@@ -1143,7 +1323,7 @@ def extract_company_brief(profile: dict[str, Any], website: dict[str, Any] | Non
     else:
         contradiction = bool(site_url and (website or {}).get("status") == "available" and _brief_has_clear_contradiction(website or {}, industry, base_url=site_url))
         if contradiction:
-            return "ambiguous", {"summary": registry_text, "parts": parts, "registry_derived": True, "checked": True, "site_disagrees_with_registry": True, "source_url": site_url}
+            return "ambiguous", {"summary": registry_text, "parts": parts, "registry_derived": True, "checked": True, "site_disagrees_with_registry": True, "source_url": registry_source_url}
         return "available", {"summary": registry_text, "parts": parts, "registry_derived": True, "source_url": parts[0]["source_url"], "checked": True}
     site_text = parts[0]["text"]
     ambiguous = _brief_is_clearly_different(industry, site_text)
@@ -1196,11 +1376,19 @@ def _merge_postings(site: list[dict[str, Any]], nav: list[dict[str, Any]]) -> tu
 def extract_site_facts(profile: dict[str, Any], *, extra_documents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Build three evidence records from a published website and registry/NAV."""
     website = (profile.get("evidence") or {}).get("website") or {}
-    website_available = website.get("status") == "available"
+    identity_assessment = (website.get("value") or {}).get("identity_assessment") or {}
+    # G4 may retain a registry-floor URL as the official website while explicitly
+    # marking the fetched page related/uncertain.  That URL is useful as a
+    # discovery result, but it is not a company-owned source for activity, jobs,
+    # or a site-derived brief.  Keep exact-organisation NAV evidence below.
+    website_identity_publishable = identity_assessment.get("publishable") is not False
+    website_available = website.get("status") == "available" and website_identity_publishable
+    website_checked = website.get("status") == "available"
     retrieved_at = website.get("retrieved_at") or utc_now()
     value = website.get("value") or {}
-    pages = _site_pages(website)
-    documents = [*pages, *(extra_documents or [])]
+    facts_website = website if website_available else {**website, "status": "not_available"}
+    pages = _site_pages(website) if website_available else []
+    documents = [*pages, *(extra_documents or [])] if website_available else []
     activity: list[dict[str, Any]] = []
     site_jobs: list[dict[str, Any]] = []
     career_found = False
@@ -1258,7 +1446,7 @@ def extract_site_facts(profile: dict[str, Any], *, extra_documents: list[dict[st
         phase_timings_ms["hiring"] += (time.perf_counter() - hiring_started) * 1000
         for link in links:
             target = link.get("url") or ""
-            if _path_has_term(target, CAREER_TERMS) or any(term in str(link.get("text") or "").casefold() for term in CAREER_TERMS):
+            if _is_career_link(target, link.get("text")):
                 career_url = career_url or target
         candidate = _career_page_candidate(page, base_url=base_url)
         if candidate:
@@ -1282,7 +1470,7 @@ def extract_site_facts(profile: dict[str, Any], *, extra_documents: list[dict[st
                 item.setdefault("discovered_via", feed_url)
             activity.extend(feed_items)
         # Sitemaps are not a news source: lastmod is not a publication date and slugs are not titles.
-        if _path_has_term(str(document.get("url") or ""), CAREER_TERMS):
+        if _job_page_is_career_url(str(document.get("url") or "")):
             career_url = career_url or str(document.get("url") or "")
         if verified_career is None and document.get("kind") == "career":
             verified_career = _career_page_candidate(document, base_url=base_url)
@@ -1323,21 +1511,21 @@ def extract_site_facts(profile: dict[str, Any], *, extra_documents: list[dict[st
     # when the company has no verified website to crawl.
     nav_checked = nav_evidence.get("status") in {"available", "not_found", "not_available"} and nav_value.get("checked") is True
     recent_activity = [item for item in activity if not item.get("old")]
-    activity_status = "not_available" if activity and not recent_activity else "available" if activity else ("blocked" if website.get("status") == "blocked" else "not_available" if (website_available or nav_checked) else "not_checked")
+    activity_status = "not_available" if activity and not recent_activity else "available" if activity else ("blocked" if website.get("status") == "blocked" else "not_available" if (website_available or website_checked or nav_checked) else "not_checked")
     activity_note = "Dated company-site and NAV activity; dates are parsed from source content"
     if activity and not recent_activity:
         activity_note = "No public activity in the last 24 months; older dated items are retained"
     if parse_errors and not activity:
         activity_status = "failed"
     brief_started = time.perf_counter()
-    brief_status, brief_value = extract_company_brief(profile, website)
+    brief_status, brief_value = extract_company_brief(profile, facts_website)
     phase_timings_ms["brief"] += (time.perf_counter() - brief_started) * 1000
     nav_jobs = _nav_postings(profile)
     merged_jobs, agreements = _merge_postings(site_jobs, nav_jobs)
     if career_found:
         hiring_status = "available" if site_jobs or verified_career else "not_available"
     else:
-        hiring_status = "available" if nav_jobs else "not_available" if (website_available or nav_checked) else "not_checked"
+        hiring_status = "available" if nav_jobs else "not_available" if (website_available or website_checked or nav_checked) else "not_checked"
     hiring_value = {
         "postings": merged_jobs,
         "company_site_postings": site_jobs,
@@ -1348,7 +1536,7 @@ def extract_site_facts(profile: dict[str, Any], *, extra_documents: list[dict[st
         "explicit_no_openings": no_open_roles,
         "explicit_no_openings_span": no_open_roles_span or None,
         "checked_url": career_url or (base_url if site_jobs else ""),
-        "checked": bool(website_available or nav_checked),
+        "checked": bool(website_available or website_checked or nav_checked),
         "sources_agree": agreements,
     }
     if verified_career:
@@ -1361,16 +1549,54 @@ def extract_site_facts(profile: dict[str, Any], *, extra_documents: list[dict[st
     hiring_effective = sorted({str(item.get("effective_at") or item.get("posted")) for item in merged_jobs if item.get("effective_at") or item.get("posted")})
     digest = hashlib.sha256(json.dumps({"activity": activity, "brief": brief_value, "hiring": hiring_value}, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
     registry_evidence = profile.get("evidence") or {}
-    registry_live_url = str((registry_evidence.get("registry_live") or {}).get("source_url") or "")
-    source_url = base_url or registry_live_url or str((registry_evidence.get("registry") or {}).get("source_url") or "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv")
-    activity_source_url = str(next((item.get("source_url") for item in activity if item.get("source_url")), "") or source_url)
-    hiring_content_sha = verified_career.get("content_sha256") if verified_career and not site_jobs and not nav_jobs else digest
+    registry_record = registry_evidence.get("registry_live") or registry_evidence.get("registry") or {}
+    registry_live_url = str(registry_record.get("source_url") or "")
+    registry_live_hash = registry_record.get("content_sha256")
+    brief_is_registry_derived = bool(brief_value.get("registry_derived"))
+    brief_source_url = str(brief_value.get("source_url") or "") if brief_is_registry_derived else ""
+    if not brief_source_url:
+        brief_source_url = base_url or registry_live_url or f"https://data.brreg.no/enhetsregisteret/api/enheter/{_company_org_number(profile)}"
+    brief_content_hash = registry_live_hash if brief_is_registry_derived else website.get("content_sha256") or digest
+    activity_source_url = str(next((item.get("source_url") for item in activity if item.get("source_url")), "") or base_url or registry_live_url)
+    hiring_content_sha = verified_career.get("content_sha256") if verified_career and not site_jobs and not nav_jobs else website.get("content_sha256") or digest
+    brief_record = evidence(
+        "company_brief",
+        brief_status,
+        "official_registry" if brief_is_registry_derived else "company_owned",
+        brief_source_url,
+        value=brief_value,
+        note="Deterministic registry and verified-site description parts",
+        retrieved_at=retrieved_at,
+        content_sha256=brief_content_hash,
+        extraction_method="registry_json" if brief_is_registry_derived else "html_text_span",
+    )
+    if brief_is_registry_derived and registry_record.get("claim_span"):
+        brief_record["claim_span"] = str(registry_record["claim_span"])[:1000]
     return {
-        "public_activity": evidence("public_activity", activity_status, "company_owned" if website_available else "nav_feed", activity_source_url, value={"items": activity, "checked": bool(website_available or nav_checked), "max_items": 20}, note=activity_note, retrieved_at=retrieved_at, content_sha256=digest, effective_at=activity_effective or None, extraction_method=activity_method),
-        "company_brief": evidence("company_brief", brief_status, "company_owned" if not brief_value.get("registry_derived") else "official_registry", source_url, value=brief_value, note="Deterministic registry and verified-site description parts", retrieved_at=retrieved_at, content_sha256=digest, extraction_method="registry_json" if brief_value.get("registry_derived") else "html_text_span"),
+        "public_activity": evidence("public_activity", activity_status, "company_owned" if website_available else "nav_feed", activity_source_url, value={"items": activity, "checked": bool(website_available or website_checked or nav_checked), "max_items": 20}, note=activity_note, retrieved_at=retrieved_at, content_sha256=digest, effective_at=activity_effective or None, extraction_method=activity_method),
+        "company_brief": brief_record,
         "hiring": evidence("hiring", hiring_status, "company_owned" if (site_jobs or career_found) else "nav_feed", verified_career["url"] if verified_career and not site_jobs and not nav_jobs else career_url or (source_url if site_jobs else "https://arbeidsplassen.nav.no/stillinger"), value=hiring_value, note="checked: careers page found, no postings" if career_found and not site_jobs else "Company-owned careers postings merged with exact-organisation NAV ads", retrieved_at=retrieved_at, content_sha256=hiring_content_sha or digest, effective_at=hiring_effective or None, extraction_method=hiring_method),
         "metrics": {"requests": 0, "bytes": 0, "latencies_ms": [], "activity_items": len(activity), "company_site_jobs": len(site_jobs), "merged_jobs": len(merged_jobs), "career_pages": int(career_found), "phase_timings_ms": {key: round(value, 3) for key, value in phase_timings_ms.items()}},
     }
+
+
+def suppress_unverified_site_facts(profile: dict[str, Any]) -> dict[str, Any]:
+    """Remove site-derived facts when the retained URL fails the identity gate.
+
+    This is also called while building a terminal snapshot so ``--resume`` cannot
+    carry an old activity/job/brief record across a later identity decision.
+    Registry-floor website publication itself is intentionally left unchanged.
+    """
+    website = (profile.get("evidence") or {}).get("website") or {}
+    assessment = (website.get("value") or {}).get("identity_assessment") or {}
+    if website.get("status") != "available" or assessment.get("publishable") is not False:
+        return profile
+    refreshed = extract_site_facts(profile)
+    records = profile.setdefault("evidence", {})
+    for field in ("public_activity", "company_brief", "hiring"):
+        if field in refreshed:
+            records[field] = refreshed[field]
+    return profile
 
 
 def _fetch_fact_document(url: str, *, base_url: str, timeout: float, request_policy: Any = None, allow_ats: bool = False) -> tuple[dict[str, Any] | None, dict[str, Any]]:
@@ -1401,6 +1627,19 @@ def _fetch_fact_document(url: str, *, base_url: str, timeout: float, request_pol
             return None, {"requests": 1, "bytes": len(raw), "latencies_ms": [int((time.monotonic() - started) * 1000)], "error": "oversized_or_cross_domain", "url": url, "phase_timings_ms": phase_timings_ms}
         kind = "sitemap" if "sitemap" in url.casefold() or raw.lstrip().startswith(b"<urlset") or raw.lstrip().startswith(b"<sitemapindex") else "wp_json" if "wp-json" in url.casefold() or "application/json" in content_type.casefold() else "feed" if "rss" in content_type.casefold() or "atom" in content_type.casefold() or raw.lstrip().startswith((b"<rss", b"<feed")) else "html"
         html = raw.decode("utf-8", errors="replace")
+        challenge = safe_web._bot_challenge_reason(html)
+        if challenge:
+            return None, {
+                "requests": 1 if robots_cached else 2,
+                "bytes": len(raw),
+                "latencies_ms": [int((time.monotonic() - started) * 1000)],
+                "blocked": True,
+                "status": "blocked",
+                "status_code": status_code,
+                "error": f"Bot challenge response: {challenge}",
+                "url": final_url,
+                "phase_timings_ms": phase_timings_ms,
+            }
         page: dict[str, Any] = {"url": final_url, "requested_url": url, "status_code": status_code, "content_sha256": hashlib.sha256(raw).hexdigest(), "kind": kind, "raw": raw if kind != "html" else None}
         if kind == "html":
             parse_started = time.perf_counter()
@@ -1412,8 +1651,15 @@ def _fetch_fact_document(url: str, *, base_url: str, timeout: float, request_pol
         return page, {"requests": 1 if robots_cached else 2, "bytes": len(raw), "latencies_ms": [int((time.monotonic() - started) * 1000)], "url": final_url, "phase_timings_ms": phase_timings_ms}
     except safe_web.PublicURLPolicyError as exc:
         return None, {"requests": 0, "bytes": 0, "latencies_ms": [], "blocked": True, "error": str(exc), "url": url, "phase_timings_ms": phase_timings_ms}
+    except safe_web.PublicURLResolutionError as exc:
+        failure_class = safe_web.network_failure_class(exc)
+        status = "not_found" if failure_class == "permanent" else "failed"
+        return None, {"requests": 0, "bytes": 0, "latencies_ms": [], "status": status, "failure_kind": "resolution", "failure_class": failure_class, "error": f"DNS resolution failed: {exc}", "url": url, "phase_timings_ms": phase_timings_ms}
     except Exception as exc:  # noqa: BLE001 - source failure is contained in the module
-        return None, {"requests": 1, "bytes": 0, "latencies_ms": [int((time.monotonic() - started) * 1000)], "error": f"{type(exc).__name__}: {exc}", "url": url, "phase_timings_ms": phase_timings_ms}
+        failure_kind = safe_web._network_failure_kind(exc)
+        failure_class = safe_web.network_failure_class(exc)
+        status = "not_found" if failure_kind == "resolution" and failure_class == "permanent" else "failed" if failure_kind else None
+        return None, {"requests": 1, "bytes": 0, "latencies_ms": [int((time.monotonic() - started) * 1000)], "status": status, "failure_kind": failure_kind, "failure_class": failure_class, "error": f"{type(exc).__name__}: {exc}", "url": url, "phase_timings_ms": phase_timings_ms}
 
 
 def parse_html_metadata(html: str, url: str, *, soup: BeautifulSoup | None = None) -> dict[str, Any]:
@@ -1516,7 +1762,8 @@ def enrich_site_facts(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Use captured pages, then fetch bounded listing, career and article documents."""
     website = (profile.get("evidence") or {}).get("website") or {}
-    if website.get("status") != "available":
+    identity_assessment = (website.get("value") or {}).get("identity_assessment") or {}
+    if website.get("status") != "available" or identity_assessment.get("publishable") is False:
         facts = extract_site_facts(profile)
         return facts, facts["metrics"]
     value = website.get("value") or {}
@@ -1535,10 +1782,11 @@ def enrich_site_facts(
             text = str(link.get("text") or "").casefold()
             target_path = urllib.parse.urlparse(target).path.casefold()
             if target_path.endswith((".xml", ".rss", ".atom")) or "feed" in target_path or text in {"rss", "atom", "feed", "nyhetsfeed"}:
-                feed_candidates.append((target, "feed", False))
+                if _feed_url_allowed(target):
+                    feed_candidates.append((target, "feed", False))
                 continue
-            is_career = _path_has_term(target, CAREER_TERMS) or any(term in text for term in CAREER_TERMS)
-            is_activity = _path_has_term(target, ACTIVITY_TERMS)
+            is_career = _is_career_link(target, text)
+            is_activity = _path_has_term(target, ACTIVITY_TERMS) or _news_subdomain(target)
             is_about = any(term in target_path.strip("/").split("/")[:2] for term in ABOUT_TERMS) or any(term in text for term in ABOUT_TERMS)
             if is_activity and not is_career:
                 activity_candidates.append((target, "activity", False))
@@ -1547,7 +1795,9 @@ def enrich_site_facts(
             elif is_about:
                 about_candidates.append((target, "about", False))
         for feed in page.get("alternate_feeds") or []:
-            feed_candidates.append((urllib.parse.urljoin(str(page.get("url") or base_url), str(feed)), "feed", False))
+            feed_url = urllib.parse.urljoin(str(page.get("url") or base_url), str(feed))
+            if _feed_url_allowed(feed_url):
+                feed_candidates.append((feed_url, "feed", False))
     pages = _site_pages(website)
     # Order: linked careers pages, about pages (depth 2, only without a careers link), linked
     # news/feeds, one shared sitemap, then blind careers and news probes alternating so neither
@@ -1557,20 +1807,29 @@ def enrich_site_facts(
     guessed_news: list[tuple[str, str, bool]] = []
     if not feed_candidates and not activity_candidates:
         for page in pages[:1]:
-            guessed_news.extend((url, "feed", True) for url in _platform_feed_candidates(page, base_url))
+            guessed_news.extend((url, "feed", True) for url in _platform_feed_candidates(page, base_url) if _feed_url_allowed(url))
+        guessed_news.extend((url, "activity", True) for url in _news_subdomain_candidates(base_url))
     if not activity_candidates:
         for path in ("/aktuelt", "/nyheter", "/news", "/blogg", "/presse", "/en/news"):
             guessed_news.append((urllib.parse.urljoin(base_url, path), "activity", True))
     guessed_careers: list[tuple[str, str, bool]] = []
     if not career_candidates:
-        for path in ("/karriere", "/jobb", "/ledige-stillinger", "/careers", "/jobs"):
-            guessed_careers.append((urllib.parse.urljoin(base_url, path), "career", True))
+        career_subdomains = _career_subdomain_candidates(base_url)
+        career_paths = [urllib.parse.urljoin(base_url, path) for path in ("/careers", "/karriere", "/jobb", "/ledige-stillinger", "/ledige-stillingar", "/jobs")]
+        if career_subdomains:
+            # Keep the first S37 subdomain probe, but put standard same-domain
+            # paths before the remaining subdomains so a bounded run reaches
+            # /careers or /karriere (Nordic Shelter, IBM).
+            guessed_careers.append((career_subdomains[0], "career", True))
+        guessed_careers.extend((path, "career", True) for path in career_paths)
+        guessed_careers.extend((url, "career", True) for url in career_subdomains[1:])
     sitemap = [(urllib.parse.urljoin(base_url, "/sitemap.xml"), "sitemap", True)] if not career_candidates or not activity_candidates else []
     probes: list[tuple[str, str, bool]] = []
     for index in range(max(len(guessed_news), len(guessed_careers))):
         probes.extend(item[index] for item in (guessed_careers, guessed_news) if index < len(item))
-    candidates = [*career_candidates[:2], *([] if career_candidates else about_candidates[:2]), *linked_news, *sitemap, *probes]
+    candidates = [*career_candidates[:2], *([] if career_candidates else about_candidates[:2]), *linked_news, *probes, *sitemap]
     seen = {str(page.get("url") or "") for page in pages}
+    cached_pages = {str(page.get("url") or ""): page for page in pages}
     extras: list[dict[str, Any]] = []
     sitemap_article_urls: list[str] = []
     news_queue = list(candidates)
@@ -1580,12 +1839,34 @@ def enrich_site_facts(
     metrics = {"requests": 0, "bytes": 0, "latencies_ms": [], "extra_requests": 0, "news_requests": 0, "article_requests": 0, "extra_errors": [], "phase_timings_ms": {"activity": 0.0, "hiring": 0.0, "brief": 0.0, "parse": 0.0, "dns": 0.0, "fetch": 0.0}}
     while news_queue:
         target, kind, _guessed = news_queue.pop(0)
-        if metrics["extra_requests"] >= max_extra_requests or target in seen or time.monotonic() >= local_deadline:
+        if metrics["extra_requests"] >= max_extra_requests or time.monotonic() >= local_deadline:
             continue
         is_news = kind in {"activity", "feed"}
         if is_news and news_requests >= max_news_requests:
             continue
+        if target in seen:
+            # Secondary pages are stored as metadata to keep the envelope
+            # small.  A metadata-only activity listing can still nominate a
+            # first-party article, so follow one link within the same cap.
+            if kind == "activity" and target not in processed_news_urls:
+                cached = cached_pages.get(target)
+                if cached and not (cached.get("html") or cached.get("raw")):
+                    follow_ups = [
+                        (link, "activity", False)
+                        for link in _news_link_candidates(cached, base_url)[:1]
+                        if link not in processed_news_urls
+                    ]
+                    follow_ups.extend(
+                        (link, "activity", False)
+                        for link in _pagination_candidates(cached, base_url)[:1]
+                        if link not in processed_news_urls
+                    )
+                    news_queue[0:0] = follow_ups
+                    processed_news_urls.add(target)
+            continue
         if not (_job_url_allowed(base_url, target) if kind == "career" else _same_site(base_url, target)):
+            continue
+        if kind == "feed" and not _feed_url_allowed(target):
             continue
         if kind == "career" and career_requests >= 8:
             continue
@@ -1609,6 +1890,8 @@ def enrich_site_facts(
             metrics["phase_timings_ms"][phase] = metrics["phase_timings_ms"].get(phase, 0.0) + float(elapsed or 0.0)
         if document:
             document["discovery_kind"] = kind
+            if kind == "career":
+                document["_career_candidate"] = True
             extras.append(document)
             if kind == "sitemap":
                 sitemap_article_urls.extend(parse_sitemap_article_urls(document.get("raw") or document.get("html") or "", target, limit=4))
@@ -1622,13 +1905,24 @@ def enrich_site_facts(
                 if not listing_items:
                     follow_ups.extend((link, "activity", False) for link in _news_link_candidates(document, base_url)[:1] if link not in processed_news_urls)
                 follow_ups.extend((link, "activity", False) for link in _pagination_candidates(document, base_url)[:1] if link not in processed_news_urls)
+                # Some CMS activity pages expose their feed only after the
+                # listing itself is fetched (real page: Profil-Montering's
+                # /aktuelt -> blog-feed.xml).  Let that verified same-domain
+                # page nominate the platform feed while retaining the normal
+                # bounded news-request cap.
+                if not listing_items and not feed_candidates:
+                    follow_ups.extend(
+                        (feed_url, "feed", True)
+                        for feed_url in _platform_feed_candidates(document, base_url)[:2]
+                        if _feed_url_allowed(feed_url) and feed_url not in processed_news_urls
+                    )
                 news_queue[0:0] = follow_ups
             elif kind == "about":
                 metadata = parse_html_metadata(document.get("html") or document.get("raw") or "", target)
                 discovered = []
                 for link in metadata.get("links") or []:
                     link_url = str(link.get("url") or "")
-                    if _path_has_term(link_url, CAREER_TERMS) or any(term in str(link.get("text") or "").casefold() for term in CAREER_TERMS):
+                    if _is_career_link(link_url, link.get("text")):
                         discovered.append((link_url, "career", False))
                 news_queue[0:0] = discovered[:2]
             processed_news_urls.add(target)
@@ -1637,7 +1931,9 @@ def enrich_site_facts(
     facts = extract_site_facts(profile, extra_documents=extras)
     # Listing/feed dates are valid evidence when the entry supplies its own date
     # and same-domain URL. Article upgrades improve provenance, but are optional.
-    activity_items = ((facts.get("public_activity") or {}).get("value") or {}).get("items") or []
+    activity_record = facts.get("public_activity") or {}
+    activity_value = activity_record.setdefault("value", {})
+    activity_items = activity_value.setdefault("items", [])
     article_candidates = [
         item for item in activity_items
         if isinstance(item, dict) and item.get("url") and _activity_url_allowed(str(item.get("url")))
@@ -1680,12 +1976,12 @@ def enrich_site_facts(
                 "article_verified": True,
                 "article_url": article_url,
                 "article_content_sha256": document.get("content_sha256") or hashlib.sha256(str(article_raw).encode()).hexdigest(),
-                "article_claim_span": matched.get("title") or listing.get("title"),
-                "date_span": matched.get("date_span") or listing.get("date_span"),
+                "article_claim_span": matched.get("title") or (listing.get("title") if listing else ""),
+                "date_span": matched.get("date_span") or (listing.get("date_span") if listing else None),
                 "article_extraction_method": matched.get("extraction_method") or "html_text_span",
-                "published_at": matched.get("published_at") or listing.get("published_at"),
-                "effective_at": matched.get("published_at") or listing.get("effective_at"),
-                "discovered_via": listing.get("discovered_via") or base_url,
+                "published_at": matched.get("published_at") or (listing.get("published_at") if listing else None),
+                "effective_at": matched.get("published_at") or (listing.get("effective_at") if listing else None),
+                "discovered_via": (listing.get("discovered_via") if listing else str(document.get("requested_url") or base_url)),
             })
     extraction_phases = facts["metrics"].get("phase_timings_ms") or {}
     for phase, elapsed in extraction_phases.items():
@@ -1720,4 +2016,5 @@ __all__ = [
     "ACTIVITY_TERMS", "CAREER_TERMS", "attach_site_facts", "enrich_site_facts",
     "extract_company_brief", "extract_site_facts", "parse_activity_feed", "parse_activity_wp_json",
     "parse_activity_html", "parse_date", "parse_datetime", "parse_jobs_html", "parse_sitemap_activity", "parse_sitemap_article_urls", "parse_sitemap_career_urls",
+    "suppress_unverified_site_facts",
 ]

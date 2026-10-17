@@ -19,26 +19,38 @@
         "available": 100
       },
       "companies": 100,
-      "total_facts": 105,
+      "total_facts": 108,
       "facts_per_company": {
         "min": 1,
         "max": 2,
-        "average": 1.05
+        "average": 1.08
       }
     },
     "company_profiles": {
       "availability": {
-        "not_available": 63,
-        "failed": 35,
-        "available": 1,
-        "blocked": 1
+        "not_available": 89,
+        "failed": 4,
+        "available": 3,
+        "blocked": 4
       },
       "companies": 100,
-      "total_facts": 9,
+      "total_facts": 15,
       "facts_per_company": {
         "min": 0,
-        "max": 3,
-        "average": 0.09
+        "max": 4,
+        "average": 0.15
+      }
+    },
+    "dated_news": {
+      "availability": {
+        "available": 1
+      },
+      "companies": 1,
+      "total_facts": 1,
+      "facts_per_company": {
+        "min": 1,
+        "max": 1,
+        "average": 1.0
       }
     },
     "group_links": {
@@ -56,8 +68,7 @@
     },
     "hiring": {
       "availability": {
-        "not_available": 99,
-        "available": 1
+        "not_available": 100
       },
       "companies": 100,
       "total_facts": 0,
@@ -65,18 +76,6 @@
         "min": 0,
         "max": 0,
         "average": 0.0
-      }
-    },
-    "hiring_signal": {
-      "availability": {
-        "available": 1
-      },
-      "companies": 1,
-      "total_facts": 1,
-      "facts_per_company": {
-        "min": 1,
-        "max": 1,
-        "average": 1.0
       }
     },
     "latest_annual_accounts": {
@@ -96,11 +95,11 @@
         "available": 100
       },
       "companies": 100,
-      "total_facts": 393,
+      "total_facts": 391,
       "facts_per_company": {
         "min": 1,
         "max": 12,
-        "average": 3.93
+        "average": 3.91
       }
     },
     "legal_identity": {
@@ -117,47 +116,45 @@
     },
     "official_website": {
       "availability": {
-        "available": 7,
-        "not_available": 57,
-        "failed": 35,
-        "blocked": 1
-      },
-      "companies": 100,
-      "total_facts": 7,
-      "facts_per_company": {
-        "min": 0,
-        "max": 1,
-        "average": 0.07
-      }
-    },
-    "public_activity": {
-      "availability": {
-        "not_available": 94,
-        "not_checked": 4,
-        "available": 1,
-        "blocked": 1
+        "available": 10,
+        "not_available": 82,
+        "failed": 4,
+        "blocked": 4
       },
       "companies": 100,
       "total_facts": 10,
       "facts_per_company": {
         "min": 0,
-        "max": 10,
+        "max": 1,
         "average": 0.1
+      }
+    },
+    "public_activity": {
+      "availability": {
+        "not_available": 96,
+        "blocked": 4
+      },
+      "companies": 100,
+      "total_facts": 5,
+      "facts_per_company": {
+        "min": 0,
+        "max": 5,
+        "average": 0.05
       }
     },
     "public_brand": {
       "availability": {
-        "available": 7,
-        "not_available": 57,
-        "failed": 35,
-        "blocked": 1
+        "available": 10,
+        "not_available": 82,
+        "failed": 4,
+        "blocked": 4
       },
       "companies": 100,
-      "total_facts": 7,
+      "total_facts": 10,
       "facts_per_company": {
         "min": 0,
         "max": 1,
-        "average": 0.07
+        "average": 0.1
       }
     },
     "refresh_metadata": {
@@ -187,10 +184,10 @@
     },
     "social_profile": {
       "availability": {
-        "available": 1
+        "available": 3
       },
-      "companies": 1,
-      "total_facts": 1,
+      "companies": 3,
+      "total_facts": 3,
       "facts_per_company": {
         "min": 1,
         "max": 1,

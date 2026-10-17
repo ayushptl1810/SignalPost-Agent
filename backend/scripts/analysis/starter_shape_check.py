@@ -11,6 +11,7 @@ from typing import Any, Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from norway_company_agent.registry.batch import (
+    HYBRID_ENVELOPE_KEYS,
     STARTER_MODULES,
 )
 
@@ -27,13 +28,19 @@ def _diff(path: str, actual: Iterable[str], expected: Iterable[str]) -> dict[str
 
 def check_rows(rows: list[dict[str, Any]], shape: dict[str, Any]) -> list[dict[str, Any]]:
     differences: list[dict[str, Any]] = []
+    # S37 M6 is additive: the starter core remains exact while the explicitly
+    # named hybrid keys are allowed beside it.  Unknown keys still fail this
+    # checker so accidental schema drift remains visible.
     for row_index, row in enumerate(rows):
         prefix = f"rows[{row_index}]"
         if not isinstance(row, dict):
             differences.append({"path": prefix, "extra": [type(row).__name__], "missing": ["object"]})
             continue
+        envelope_keys = shape["envelope"]
+        if any(key in row for key in HYBRID_ENVELOPE_KEYS):
+            envelope_keys = tuple(dict.fromkeys((*shape["envelope"], *HYBRID_ENVELOPE_KEYS)))
         for path, actual, expected in (
-            (prefix, row.keys(), shape["envelope"]),
+            (prefix, row.keys(), envelope_keys),
             (f"{prefix}.modules", (row.get("modules") or {}).keys(), shape["modules"]),
             (f"{prefix}.profile", (row.get("profile") or {}).keys(), shape["profile"]),
         ):

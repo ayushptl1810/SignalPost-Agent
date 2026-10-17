@@ -46,6 +46,22 @@ PRIORITY_TERMS = (
     "news", "press", "aktuelt", "nyheter", "blog", "presse", "investor",
     "karriere", "career", "jobb", "jobs", "stillinger", "ledige-stillinger",
 )
+PAGE_LINK_CATEGORIES = ("about", "contact", "careers", "news", "people", "locations")
+_CAREER_PATH_RE = re.compile(
+    r"(?:^|/)(?:karriere|career|careers|jobb|jobs|ledige-stillinger|ledigestillinger|ledige-stillingar|stillinger|stilling)(?:/|$|[-_])"
+    r"|(?:^|/)jobbe[-_]hos(?:[-_][^/]+)?(?:/|$)"
+    r"|(?:^|/)jobb?[-_]hos(?:[-_][^/]+)?(?:/|$)",
+    re.I,
+)
+_CAREER_LABEL_RE = re.compile(
+    r"\b(?:jobb\s+i|jobb\s+hos|bli\s+med\s+p[åa]\s+laget|ledige\s+stillinger|ledige\s+stillingar|jobbe\s+hos|join\s+us|"
+    r"join\s+our\s+team|work\s+with\s+us|careers?|karriere|jobs?)\b",
+    re.I,
+)
+_BOT_CHALLENGE_TITLE_RE = re.compile(
+    r"\b(?:just\s+a\s+moment|attention\s+required|access\s+denied|checking\s+your\s+browser)\b",
+    re.I,
+)
 SITEMAP_PRIORITY_TERMS = (
     (0, "contact"), (0, "kontakt"),
     (1, "om-oss"), (1, "om_oss"), (1, "about"),
@@ -634,24 +650,83 @@ def normalize_social_url(url: str) -> dict[str, str] | None:
     return {"platform": platform, "url": f"https://{canonical_host}/{'/'.join(parts)}"}
 
 
-def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 4) -> list[str]:
-    base = urllib.parse.urlparse(base_url)
-    candidates: dict[str, int] = {}
+def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 5) -> list[str]:
+    if limit <= 0:
+        return []
+    base_domain = registered_domain(base_url)
+    candidates: dict[str, tuple[int, int, int]] = {}
+
+    def path_tokens(path: str) -> set[str]:
+        return {token for segment in path.casefold().split("/") for token in re.split(r"[-_]+", segment) if token}
+
+    def path_category(path: str) -> str | None:
+        tokens = path_tokens(path)
+        if _CAREER_PATH_RE.search(path):
+            return "careers"
+        category_tokens = {
+            "about": {"om", "oss", "about", "company", "selskapet", "bedriften"},
+            "contact": {"kontakt", "contact"},
+            "news": {"news", "nyheter", "nyhet", "aktuelt", "blog", "blogg", "press", "presse"},
+            "people": {"people", "team", "ledelse", "management"},
+            "locations": {"locations", "lokasjoner", "avdelinger", "butikker", "steder"},
+        }
+        for category in PAGE_LINK_CATEGORIES:
+            if category != "careers" and tokens & category_tokens.get(category, set()):
+                return category
+        return None
+
+    def label_category(label: str) -> str | None:
+        normalized = " ".join(label.casefold().split())
+        if _CAREER_LABEL_RE.search(normalized):
+            return "careers"
+        labels = {
+            "about": r"\b(?:about|om\s+oss|company|selskapet|bedriften)\b",
+            "contact": r"\b(?:contact|kontakt)\b",
+            "news": r"\b(?:news|nyheter|aktuelt|blog|blogg|press|presse)\b",
+            "people": r"\b(?:people|team|ledelse|management)\b",
+            "locations": r"\b(?:locations?|lokasjoner|avdelinger|butikker|steder)\b",
+        }
+        for category in PAGE_LINK_CATEGORIES:
+            if category != "careers" and re.search(labels[category], normalized, re.I):
+                return category
+        return None
+
     for anchor in soup.select("a[href]"):
         href = str(anchor.get("href") or "").strip()
         url = urllib.parse.urljoin(base_url, href)
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in {"http", "https"} or parsed.netloc.lower() != base.netloc.lower():
+        if parsed.scheme not in {"http", "https"} or registered_domain(url) != base_domain:
             continue
-        haystack = (parsed.path + " " + anchor.get_text(" ", strip=True)).casefold()
-        rank = next((index for index, term in enumerate(PRIORITY_TERMS) if term in haystack), None)
-        if rank is None:
+        category = path_category(parsed.path) or label_category(anchor.get_text(" ", strip=True))
+        if category is None:
             continue
         clean = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path or "/", "", "", ""))
         if clean.rstrip("/") == base_url.rstrip("/"):
             continue
-        candidates[clean] = min(rank, candidates.get(clean, rank))
-    return [url for url, _ in sorted(candidates.items(), key=lambda item: (item[1], item[0]))[:limit]]
+        category_index = PAGE_LINK_CATEGORIES.index(category)
+        path_match = int(path_category(parsed.path) != category)
+        candidate_rank = (category_index, path_match, len(candidates))
+        previous = candidates.get(clean)
+        if previous is None or candidate_rank[:2] < previous[:2]:
+            candidates[clean] = candidate_rank
+    selected: list[str] = []
+    for category in PAGE_LINK_CATEGORIES:
+        category_candidates = [(url, rank) for url, rank in candidates.items() if rank[0] == PAGE_LINK_CATEGORIES.index(category)]
+        if category_candidates:
+            selected.append(min(category_candidates, key=lambda item: (item[1][1], item[0]))[0])
+        if len(selected) >= max(0, limit):
+            break
+    return selected
+
+
+def _bot_challenge_reason(html: str | bytes) -> str | None:
+    """Recognize tiny stock bot pages before they can become site evidence."""
+    soup = BeautifulSoup(html if isinstance(html, str) else html.decode("utf-8", errors="replace"), "lxml")
+    title = " ".join(soup.title.get_text(" ", strip=True).split()) if soup.title else ""
+    visible = " ".join(soup.get_text(" ", strip=True).split())
+    if len(visible) < 200 and _BOT_CHALLENGE_TITLE_RE.search(title):
+        return title[:160] or "stock bot challenge"
+    return None
 
 
 def _same_registered_domain_url(base_url: str, candidate: str) -> str | None:
@@ -774,6 +849,9 @@ def _fetch_secondary_page(
             if _registered_domain(final_url) != homepage_domain:
                 return None, [], 2, len(raw), elapsed, "redirected outside registered domain"
         page_html = raw.decode("utf-8", errors="replace")
+        challenge = _bot_challenge_reason(page_html)
+        if challenge:
+            return None, [], 2, len(raw), elapsed, f"Bot challenge response: {challenge}"
         page_soup = BeautifulSoup(page_html, "lxml")
         page_text = trafilatura.extract(page_html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or ""
         page = {
@@ -1003,7 +1081,9 @@ def _fetch_website_once(
     try:
         assert_public_url(normalized)
     except PublicURLResolutionError as exc:
-        return evidence("website", "failed", "registry_linked_company_website", normalized, note=str(exc)), _failure_metrics(0, failure_kind="resolution", failure_class=network_failure_class(exc))
+        failure_class = network_failure_class(exc)
+        status = "not_found" if failure_class == "permanent" else "failed"
+        return evidence("website", status, "registry_linked_company_website", normalized, note=f"DNS resolution failed: {exc}"), _failure_metrics(0, failure_kind="resolution", failure_class=failure_class)
     except ValueError as exc:
         return evidence("website", "blocked", "registry_linked_company_website", normalized, note=str(exc)), {"requests": 0, "bytes": 0, "latencies_ms": []}
     try:
@@ -1012,7 +1092,9 @@ def _fetch_website_once(
         else:
             robots_allowed, declared_sitemaps = _robots_policy(normalized, min(ROBOTS_TIMEOUT_SECONDS, timeout))
     except PublicURLResolutionError as exc:
-        return evidence("website", "failed", "registry_linked_company_website", normalized, note=str(exc)), _failure_metrics(0, failure_kind="resolution", failure_class=network_failure_class(exc))
+        failure_class = network_failure_class(exc)
+        status = "not_found" if failure_class == "permanent" else "failed"
+        return evidence("website", status, "registry_linked_company_website", normalized, note=f"DNS resolution failed: {exc}"), _failure_metrics(0, failure_kind="resolution", failure_class=failure_class)
     except PublicURLPolicyError as exc:
         return evidence("website", "blocked", "registry_linked_company_website", normalized, note=str(exc)), {"requests": 0, "bytes": 0, "latencies_ms": []}
     if not robots_allowed:
@@ -1033,6 +1115,16 @@ def _fetch_website_once(
         redirect_chain = list(getattr(_redirect_context, "chain", [normalized, final_url]))
         _redirect_context.chain = []
         html = raw.decode("utf-8", errors="replace")
+        challenge = _bot_challenge_reason(html)
+        if challenge:
+            return evidence(
+                "website",
+                "blocked",
+                "registry_linked_company_website",
+                final_url,
+                note=f"Bot challenge response: {challenge}",
+                content_sha256=__import__("hashlib").sha256(raw).hexdigest(),
+            ), {"requests": 2, "bytes": len(raw), "latencies_ms": [elapsed], "status_code": 200, "blocked": True}
         soup = BeautifulSoup(html, "lxml")
         structured = extruct.extract(html, base_url=final_url, syntaxes=["json-ld", "microdata", "opengraph"])
         text = trafilatura.extract(html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or ""
@@ -1087,7 +1179,7 @@ def _fetch_website_once(
         homepage_domain = value["registered_domain"]
         # Keep the selected links in the cached homepage even in lean mode;
         # enrichment can then fetch the same priority pages as a full crawl.
-        homepage_pages = _priority_links(final_url, soup, limit=4)
+        homepage_pages = _priority_links(final_url, soup, limit=5)
         value["_priority_pages"] = list(homepage_pages)
         page_urls = list(dict.fromkeys(homepage_pages + sitemap_pages))[:max(0, max_secondary_pages)]
         value["sitemap"] = {
@@ -1145,14 +1237,18 @@ def _fetch_website_once(
             metrics["latencies_ms"].insert(0, first_elapsed)
             return record, metrics
         elapsed = int((time.monotonic() - started) * 1000)
-        metrics = _failure_metrics(elapsed, requests=2, failure_kind=_network_failure_kind(exc) or "connect", failure_class=network_failure_class(exc))
+        failure_kind = _network_failure_kind(exc) or "connect"
+        failure_class = network_failure_class(exc)
+        metrics = _failure_metrics(elapsed, requests=2, failure_kind=failure_kind, failure_class=failure_class)
         metrics["homepage_timed_out"] = isinstance(exc.reason, (TimeoutError, socket.timeout)) or "timed out" in str(exc.reason).casefold()
-        return evidence("website", "failed", "registry_linked_company_website", normalized, note=f"URLError: {str(exc.reason)[:180]}"), metrics
+        status = "not_found" if failure_kind == "resolution" and failure_class == "permanent" else "failed"
+        return evidence("website", status, "registry_linked_company_website", normalized, note=f"DNS resolution failed: {str(exc.reason)[:180]}" if status == "not_found" else f"URLError: {str(exc.reason)[:180]}"), metrics
     except Exception as exc:
         elapsed = int((time.monotonic() - started) * 1000)
         failure_kind = _network_failure_kind(exc)
-        status = "failed" if failure_kind else "source_error"
-        metrics = _failure_metrics(elapsed, requests=2, failure_kind=failure_kind, failure_class=network_failure_class(exc))
+        failure_class = network_failure_class(exc)
+        status = "not_found" if failure_kind == "resolution" and failure_class == "permanent" else "failed" if failure_kind else "source_error"
+        metrics = _failure_metrics(elapsed, requests=2, failure_kind=failure_kind, failure_class=failure_class)
         metrics["homepage_timed_out"] = isinstance(exc, (TimeoutError, socket.timeout)) or "timed out" in str(exc).casefold()
         return evidence("website", status, "registry_linked_company_website", normalized, note=f"{type(exc).__name__}: {str(exc)[:180]}"), metrics
 
@@ -1204,7 +1300,7 @@ def fetch_website(
                 time.sleep(retry_after)
             continue
         failure_class = metrics.get("failure_class")
-        if record.get("status") not in {"failed", "source_error"} or failure_class != "transient" or attempt >= 2:
+        if record.get("status") not in {"failed", "source_error"} or failure_class != "transient" or attempt >= 1:
             break
         backoff = min(0.25 * (2 ** attempt), max(0.0, deadline - time.monotonic()))
         if backoff:

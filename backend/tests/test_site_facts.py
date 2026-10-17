@@ -127,6 +127,81 @@ class SiteFactsTests(unittest.TestCase):
         self.assertIn("https://example.no/nyhetsarkiv", requested)
         self.assertIn("https://example.no/nyheter/page/2", requested)
 
+    def test_s38_fetched_activity_page_can_nominate_its_platform_feed(self) -> None:
+        # Real page: Profil-Montering /aktuelt exposes its Wix blog feed after
+        # the listing is fetched; competitor idea: Kilde's platform-feed
+        # discovery. The feed remains a same-domain live source.
+        root = "https://example.no/"
+        listing_url = "https://example.no/aktuelt"
+        article_url = "https://example.no/company-update/"
+        homepage = "<html><body><a href='/aktuelt'>Aktuelt</a></body></html>"
+        listing = "<html><head><meta name='generator' content='WordPress 6.0'></head><body><h1>Aktuelt</h1></body></html>"
+        feed = f"""<rss><channel><item>
+            <title>Company update</title>
+            <pubDate>Tue, 22 Sep 2026 10:00:00 +0200</pubDate>
+            <link>{article_url}</link>
+            <description>First-party update.</description>
+        </item></channel></rss>"""
+        profile = profile_with_html(homepage, url=root)
+        profile["evidence"]["website"]["value"]["pages"][0]["links"] = [{"url": "/aktuelt", "text": "Aktuelt"}]
+        requested: list[str] = []
+
+        def fake_fetch(url: str, **_kwargs: object):
+            requested.append(url)
+            raw = listing if url == listing_url else feed if url == "https://example.no/feed/" else "<html><body><h1>Not found</h1></body></html>"
+            kind = "feed" if url == "https://example.no/feed/" else "html"
+            return {"kind": kind, "url": url, "final_url": url, "status_code": 200, "raw": raw, **parse_html_metadata(raw, url)}, {"requests": 1, "bytes": len(raw), "latencies_ms": [1], "phase_timings_ms": {}}
+
+        with patch("norway_company_agent.site_facts._fetch_fact_document", side_effect=fake_fetch):
+            facts, _metrics = enrich_site_facts(profile, max_extra_requests=6, max_news_requests=6)
+        self.assertIn("https://example.no/feed/", requested)
+        self.assertTrue(any(item["url"] == article_url for item in facts["public_activity"]["value"]["items"]))
+
+    def test_s38_metadata_only_news_listing_is_not_marked_fetched(self) -> None:
+        # Real page: Daytona Bilsenter /blogg was captured as metadata, then its linked
+        # root-level article was never fetched after S37 career probes consumed the budget.
+        root = "https://example.no/"
+        listing_url = "https://example.no/blogg"
+        article_url = "https://example.no/blogg/launch"
+        homepage = "<html><body><h1>Example</h1></body></html>"
+        listing = "<html><body><h1>Blogg</h1><a href='/blogg/launch'>Launch</a></body></html>"
+        profile = profile_with_html(homepage, url=root)
+        profile["evidence"]["website"]["value"]["pages"] = [
+            {"url": root, **parse_html_metadata(homepage, root)},
+            {"url": listing_url, **parse_html_metadata(listing, listing_url)},
+        ]
+        requested: list[str] = []
+        article = '<html><head><script type="application/ld+json">{"@type":"Article","headline":"Launch","datePublished":"2026-09-20","url":"https://example.no/blogg/launch","description":"A first-party launch."}</script></head><body><h1>Launch</h1></body></html>'
+
+        def fake_fetch(url: str, **_kwargs: object):
+            requested.append(url)
+            return {"kind": "html", "url": url, "final_url": url, "status_code": 200, "raw": article, **parse_html_metadata(article, url)}, {"requests": 1, "bytes": len(article), "latencies_ms": [1], "phase_timings_ms": {}}
+
+        with patch("norway_company_agent.site_facts._fetch_fact_document", side_effect=fake_fetch):
+            facts, _metrics = enrich_site_facts(profile, max_extra_requests=1, max_news_requests=1)
+        self.assertEqual(requested, [article_url])
+        self.assertEqual([item["url"] for item in facts["public_activity"]["value"]["items"]], [article_url])
+
+    def test_s38_sitemap_article_upgrade_without_listing_does_not_crash(self) -> None:
+        # Real bug: ConnectXnet's sitemap article target reached the upgrade loop with listing=None.
+        root = "https://example.no/"
+        profile = profile_with_html("<html><body><h1>Example</h1></body></html>", url=root)
+        sitemap_url = "https://example.no/sitemap.xml"
+        article_url = "https://example.no/news/launch"
+        article = '<html><head><script type="application/ld+json">{"@type":"Article","headline":"Launch","datePublished":"2026-09-20","url":"https://example.no/news/launch","description":"A first-party launch."}</script></head><body><h1>Launch</h1></body></html>'
+
+        def fake_fetch(url: str, **_kwargs: object):
+            if url == sitemap_url:
+                raw = f"<urlset><url><loc>{article_url}</loc></url></urlset>"
+                return {"kind": "sitemap", "url": url, "final_url": url, "status_code": 200, "raw": raw, **parse_html_metadata("", url)}, {"requests": 1, "bytes": len(raw), "latencies_ms": [1], "phase_timings_ms": {}}
+            if url == article_url:
+                return {"kind": "html", "url": url, "final_url": url, "status_code": 200, "raw": article, **parse_html_metadata(article, url)}, {"requests": 1, "bytes": len(article), "latencies_ms": [1], "phase_timings_ms": {}}
+            return None, {"requests": 1, "bytes": 0, "latencies_ms": [1], "phase_timings_ms": {}, "error": "fixture_miss"}
+
+        with patch("norway_company_agent.site_facts._fetch_fact_document", side_effect=fake_fetch):
+            facts, _metrics = enrich_site_facts(profile, max_extra_requests=30, max_news_requests=0)
+        self.assertTrue(any(item["url"] == article_url for item in facts["public_activity"]["value"]["items"]))
+
     def test_spam_titles_and_privacy_pages_are_not_news(self) -> None:
         # S29 live: hacked homerentals.no feed; norgestinn.no privacy page.
         from norway_company_agent import site_facts

@@ -8,7 +8,7 @@ import trafilatura
 from bs4 import BeautifulSoup
 
 from ..core.evidence import evidence, utc_now
-from .website import _extraction_state, _identity_text_excerpt, _jsonld_identity_values, _jsonld_organisations, _registered_domain, _social_links, normalize_homepage, structured_social_links
+from .website import _bot_challenge_reason, _extraction_state, _identity_text_excerpt, _jsonld_identity_values, _jsonld_organisations, _registered_domain, _social_links, normalize_homepage, structured_social_links
 
 
 def extract_page_event(
@@ -31,13 +31,16 @@ def extract_page_event(
         "page_kind": page_kind,
         "retrieved_at": retrieved_at or utc_now(),
         "bytes": len(body),
-        "content_sha256": hashlib.sha256(body).hexdigest(),
+        "content_sha256": hashlib.sha256(body).hexdigest() if body else None,
     }
     if status_code < 200 or status_code >= 300:
         return {**base, "status": "not_found" if status_code in {404, 410} else "source_error", "error": f"HTTP {status_code}"}
     if "html" not in content_type.casefold():
         return {**base, "status": "source_error", "error": f"Unsupported content type: {content_type}"}
     page_html = body.decode("utf-8", errors="replace")
+    challenge = _bot_challenge_reason(page_html)
+    if challenge:
+        return {**base, "status": "blocked", "error": f"Bot challenge response: {challenge}"}
     soup = BeautifulSoup(page_html, "lxml")
     text = trafilatura.extract(page_html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or ""
     title = soup.title.get_text(" ", strip=True)[:500] if soup.title else ""
@@ -70,6 +73,7 @@ def error_page_event(
     requested_url: str,
     page_kind: str,
     error: str,
+    status: str = "source_error",
 ) -> dict[str, Any]:
     return {
         "organisation_number": organisation_number,
@@ -80,8 +84,8 @@ def error_page_event(
         "page_kind": page_kind,
         "retrieved_at": utc_now(),
         "bytes": 0,
-        "content_sha256": hashlib.sha256(b"").hexdigest(),
-        "status": "source_error",
+        "content_sha256": None,
+        "status": status,
         "error": error[:240],
     }
 

@@ -6,6 +6,7 @@ domain-uniqueness decisions.
 """
 from __future__ import annotations
 
+import gzip
 from html.parser import HTMLParser
 import json
 import re
@@ -14,16 +15,18 @@ import unicodedata
 import urllib.parse
 import urllib.request
 from collections import defaultdict
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from ..core.orgnumber import digits_only
-from ..web.website import SAFE_OPENER
+from ..core.orgnumber import digits_only, is_valid_org_number
+from ..web.website import SAFE_OPENER, normalize_homepage, registered_domain
 
 WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"
 WIKIDATA_TIMEOUT_SECONDS = 20.0
 WIKIDATA_WALL_CAP_SECONDS = 30.0
 WIKIDATA_CHUNK_SIZE = 200
 USER_AGENT = "SignalPost-Agent/1.0 (public company research; contact via Builderr)"
+CANDIDATE_SEED_ENV = "SIGNALPOST_CANDIDATE_SEEDS"
 
 
 def _response_body(response: Any) -> bytes:
@@ -113,6 +116,82 @@ def fetch_wikidata_candidates(
     stats["candidates"] = sum(len(items) for items in result.values())
     stats["elapsed_seconds"] = round(time.monotonic() - started, 3)
     return result, stats
+
+
+def load_candidate_seed_file(
+    path: str | Path | None,
+) -> tuple[dict[str, list[dict[str, str]]], dict[str, Any]]:
+    """Load an optional org-number keyed candidate file without fetching it.
+
+    The file is deliberately only a nomination source.  The discovery engine
+    still performs DNS, SSRF, robots, identity, first-party, and uniqueness
+    checks before anything can be published.  A missing or malformed optional
+    file fails open so the keyless default remains a no-op.
+
+    Format::
+
+        {"923609016": ["https://company.example/", "company.example"]}
+
+    Values may also be a single string for a one-domain entry.  Invalid org
+    numbers and URLs are counted and ignored.
+    """
+    location = str(path or "").strip()
+    stats: dict[str, Any] = {
+        "enabled": bool(location),
+        "path": location or None,
+        "organisations": 0,
+        "candidates": 0,
+        "rejected": 0,
+        "error": None,
+    }
+    if not location:
+        return {}, stats
+
+    try:
+        with gzip.open(Path(location), "rt", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except Exception as exc:  # noqa: BLE001 - optional source must fail open
+        stats["error"] = type(exc).__name__
+        return {}, stats
+
+    if not isinstance(payload, dict):
+        stats["error"] = "invalid_top_level"
+        return {}, stats
+
+    loaded: dict[str, list[dict[str, str]]] = {}
+    for raw_org, raw_values in payload.items():
+        org = digits_only(raw_org)
+        if not is_valid_org_number(org):
+            stats["rejected"] += 1
+            continue
+        values = [raw_values] if isinstance(raw_values, str) else raw_values
+        if not isinstance(values, list):
+            stats["rejected"] += 1
+            continue
+        found: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for raw_value in values:
+            normalized = normalize_homepage(str(raw_value or ""))
+            parsed = urllib.parse.urlparse(normalized or "")
+            valid = bool(
+                normalized
+                and parsed.hostname
+                and not any(char.isspace() for char in parsed.hostname)
+                and not parsed.username
+                and not parsed.password
+                and bool(registered_domain(normalized))
+            )
+            if not valid or normalized in seen:
+                if raw_value and not valid:
+                    stats["rejected"] += 1
+                continue
+            seen.add(normalized)
+            found.append({"url": normalized, "source": "candidate_seed_file"})
+        if found:
+            loaded[org] = found
+            stats["organisations"] += 1
+            stats["candidates"] += len(found)
+    return loaded, stats
 
 
 class _JsonLdParser(HTMLParser):

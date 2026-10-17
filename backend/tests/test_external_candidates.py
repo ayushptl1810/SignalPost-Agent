@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from norway_company_agent.discovery.engine import candidate_domains  # noqa: E402
 from norway_company_agent.discovery.external_candidates import (  # noqa: E402
+    load_candidate_seed_file,
     fagfolkguiden_slug,
     fetch_wikidata_candidates,
     parse_fagfolkguiden_jsonld,
@@ -72,6 +73,7 @@ def test_fagfolkguiden_jsonld_and_slug_are_deterministic() -> None:
 
 
 def test_subunit_email_and_website_domains_are_candidates() -> None:
+    # Fixture: S29 W2, NAV/Brreg sub-unit hjemmeside and e-mail-domain idea.
     record = {
         "organisation_number": "923609016",
         "name": "Example AS",
@@ -84,3 +86,28 @@ def test_subunit_email_and_website_domains_are_candidates() -> None:
     domains = {item["domain"] for item in candidate_domains(record)}
     assert "subunit_website_or_email_domain" in sources
     assert {"example.no", "branch.example.no", "branch-mail.no"}.intersection(domains)
+
+
+def test_nav_homepage_and_email_domain_are_candidates() -> None:
+    # Fixture: S29 W3, the real NAV employer.homepage field and contact email domain.
+    record = {"organisation_number": "923609016", "name": "Example AS", "raw": {}}
+    found = candidate_domains(record, nav_index={"923609016": {"homepages": ["https://nav-homepage.example.no/"], "contact_email_domains": ["nav-mail.example.com"]}})
+    sources = {item["source"] for item in found}
+    domains = {item["domain"] for item in found}
+    assert {"nav_employer_homepage", "nav_contact_email_domain"}.issubset(sources)
+    assert {"example.no", "example.com"}.issubset(domains)
+
+
+def test_candidate_seed_loader_is_gzip_org_keyed_and_fail_open(tmp_path: Path) -> None:
+    # Fixture: CVasilopoulos/signalpost-anchor candidate-seed-file idea; seeds nominate only.
+    import gzip
+
+    path = tmp_path / "candidate-seeds.json.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as handle:
+        json.dump({"923 609 016": ["https://seed.example.no/", "seed.example.no", "not a URL"], "123": ["https://ignored.example.no/"]}, handle)
+    candidates, stats = load_candidate_seed_file(path)
+    assert candidates == {"923609016": [{"url": "https://seed.example.no/", "source": "candidate_seed_file"}]}
+    assert stats["organisations"] == 1
+    assert stats["candidates"] == 1
+    assert stats["rejected"] >= 1
+    assert load_candidate_seed_file(None) == ({}, {"enabled": False, "path": None, "organisations": 0, "candidates": 0, "rejected": 0, "error": None})

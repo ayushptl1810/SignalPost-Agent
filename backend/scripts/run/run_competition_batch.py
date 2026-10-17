@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from norway_company_agent.registry.batch import profile_complete_for_modules, profiles_from_bulk, read_organisation_inputs, terminal_envelope, to_starter_envelope, validate_envelopes  # noqa: E402
+from norway_company_agent.registry.batch import profile_complete_for_modules, profiles_from_bulk, read_organisation_inputs, terminal_envelope, to_hybrid_envelope, to_starter_envelope, validate_envelopes  # noqa: E402
 from norway_company_agent.core.evidence import evidence, utc_now  # noqa: E402
 from norway_company_agent.core.operations import percentile  # noqa: E402
 from norway_company_agent.core.refresh import diff_datasets  # noqa: E402
@@ -31,7 +31,7 @@ from norway_company_agent.core.identity import apply_website_identity_gate  # no
 from norway_company_agent.discovery import discover_profile, enforce_domain_uniqueness  # noqa: E402
 from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, _failed_to_not_available_reason  # noqa: E402
 from norway_company_agent.external.nav_jobs import FEED_SOURCE_URL, LIVE_DETAIL_TIMEOUT, MAX_LIVE_ADS_PER_COMPANY, NavFeedClient, collect as collect_nav_jobs, load_index  # noqa: E402
-from norway_company_agent.discovery.external_candidates import fetch_fagfolkguiden_candidate, fetch_wikidata_candidates  # noqa: E402
+from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file  # noqa: E402
 from norway_company_agent.registry.official import fetch_official_modules  # noqa: E402
 from norway_company_agent.web.first_party import assess_first_party_ownership, shared_registry_phone_counts  # noqa: E402
 from norway_company_agent.web.first_party import _name_postcode_domain_matches_legal_name, assess_g4_ownership  # noqa: E402
@@ -93,8 +93,8 @@ def resolve_envelope_shape(flag_value: str | None, env: Mapping[str, str] | None
     """Resolve the public envelope shape, defaulting to the starter contract."""
     values = os.environ if env is None else env
     shape = str(flag_value or values.get("SIGNALPOST_ENVELOPE_SHAPE", "starter")).strip().casefold()
-    if shape not in {"starter", "full"}:
-        raise ValueError("SIGNALPOST_ENVELOPE_SHAPE/--envelope-shape must be 'starter' or 'full'")
+    if shape not in {"starter", "full", "hybrid"}:
+        raise ValueError("SIGNALPOST_ENVELOPE_SHAPE/--envelope-shape must be 'starter', 'full', or 'hybrid'")
     return shape
 
 
@@ -630,6 +630,12 @@ def write_envelope_outputs(path: Path, envelopes: list[dict], shape: str) -> Pat
     if shape == "full":
         write_jsonl(path, envelopes)
         return None
+    if shape == "hybrid":
+        # Hybrid is deliberately a single additive primary file.  It carries
+        # the rich checker blocks and the atomic contract, so emitting a
+        # second sidecar would make it too easy to submit the wrong shape.
+        write_jsonl(path, [to_hybrid_envelope(envelope) for envelope in envelopes])
+        return None
     sidecar = full_envelope_path(path)
     write_jsonl(sidecar, envelopes)
     write_jsonl(path, [to_starter_envelope(envelope) for envelope in envelopes])
@@ -875,10 +881,14 @@ def _enrich_and_attach_site_facts(
         attach_site_facts(profile, facts)
         extra_errors = (fact_metrics or {}).get("extra_errors") or []
         if extra_errors:
+            sources = ", ".join(
+                f"{item.get('kind') or 'source'} {item.get('url') or 'unknown URL'}"
+                for item in extra_errors
+            )
             profile.setdefault("errors", []).append({
                 "module": "site_facts",
                 "kind": "source_error",
-                "detail": f"{len(extra_errors)} bounded site-fact source(s) unavailable",
+                "detail": f"{len(extra_errors)} bounded site-fact source(s) unavailable: {sources}",
             })
     except Exception as exc:  # noqa: BLE001 - fact extraction cannot erase registry/site output
         profile.setdefault("errors", []).append({"module": "site_facts", "kind": "source_error", "detail": f"{type(exc).__name__}: {exc}"})
@@ -1077,7 +1087,7 @@ def main() -> None:
     parser.add_argument("--cache", help="Declared universe cache directory or JSONL.gz")
     parser.add_argument("--cache-timeout", type=float, default=8.0, help="Per-company cache re-verification budget")
     parser.add_argument("--discovery", choices=("off", "g3", "g4"), default="g4", help="Live registry/NAV/name candidate discovery gate")
-    parser.add_argument("--envelope-shape", choices=("starter", "full"), default=None, help="Primary envelope shape (default: starter; SIGNALPOST_ENVELOPE_SHAPE also supported)")
+    parser.add_argument("--envelope-shape", choices=("starter", "full", "hybrid"), default=None, help="Primary envelope shape (default: starter; SIGNALPOST_ENVELOPE_SHAPE also supported)")
     parser.add_argument("--no-g4-name-postcode", action="store_true", help="Disable the audited name-derived .no plus postcode G4 rule")
     parser.add_argument("--no-g4-registry-floor", action="store_true", help="Disable the registry-declared website floor rule")
     parser.add_argument("--g4-name-variants", action="store_true", help="Opt in to bounded long-tail name-derived domain variants")
@@ -1186,9 +1196,12 @@ def main() -> None:
         wikidata_candidates, wikidata_stats = fetch_wikidata_candidates(organisation_inputs)
     else:
         wikidata_stats = {"enabled": False, "requested": len(organisation_inputs), "chunks": 0, "candidates": 0, "error": "discovery_off_or_website_module_disabled"}
+    seed_path = os.environ.get(CANDIDATE_SEED_ENV, "").strip() or None
+    seed_candidates, seed_stats = load_candidate_seed_file(seed_path) if args.discovery != "off" and "website" in requested_modules else ({}, {"enabled": False, "path": seed_path, "organisations": 0, "candidates": 0, "rejected": 0, "error": "discovery_off_or_website_module_disabled"})
     operations["requests"] += int(wikidata_stats.get("chunks") or 0)
     for profile in profiles:
-        external = wikidata_candidates.get(str(profile.get("organisation_number")))
+        org = str(profile.get("organisation_number"))
+        external = [*wikidata_candidates.get(org, []), *seed_candidates.get(org, [])]
         if external:
             profile["_external_website_candidates"] = external
     t7_source_stats: dict[str, dict[str, Any]] = {
@@ -1200,6 +1213,18 @@ def main() -> None:
             "fetch_errors": int(bool(wikidata_stats.get("error"))),
         },
         "fagfolkguiden_sameas": {"requests": 0, "candidates": 0, "verified": 0, "published": 0, "fetch_errors": 0},
+        "candidate_seed_file": {
+            "enabled": bool(seed_stats.get("enabled")),
+            "path": seed_stats.get("path"),
+            "organisations": int(seed_stats.get("organisations") or 0),
+            "rejected": int(seed_stats.get("rejected") or 0),
+            "requests": 0,
+            "candidates": int(seed_stats.get("candidates") or 0),
+            "verified": 0,
+            "published": 0,
+            "fetch_errors": int(bool(seed_stats.get("error"))),
+            "error": seed_stats.get("error"),
+        },
     }
     discovery_executor = ProcessPoolExecutor(max_workers=max(1, args.discovery_processes)) if args.discovery != "off" else None
 

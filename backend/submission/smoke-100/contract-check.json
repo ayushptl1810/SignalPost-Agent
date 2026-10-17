@@ -1,0 +1,35 @@
+{
+  "passed": true,
+  "envelopes": 100,
+  "expected_count": 100,
+  "scored_value_type_counts": {
+    "dated_news": {
+      "available|string": 5
+    },
+    "hiring_signal": {},
+    "official_website": {
+      "available|string": 10,
+      "blocked|object": 4,
+      "failed|object": 4,
+      "not_available|object": 82
+    },
+    "social_profile": {
+      "available|string": 8
+    }
+  },
+  "violations": [],
+  "validator": {
+    "passed": true,
+    "checks": {
+      "exact_expected_count": true,
+      "unique_organisation_numbers": true,
+      "all_entity_states_terminal": true,
+      "all_module_states_terminal": true,
+      "zero_silent_drops": true,
+      "contract_blocks_valid": true
+    },
+    "invalid_states": [],
+    "contract_errors": []
+  },
+  "input_count": 100
+}

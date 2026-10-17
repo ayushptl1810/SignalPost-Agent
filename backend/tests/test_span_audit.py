@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
-from scripts.analysis.span_audit import audit_spans  # noqa: E402
+from scripts.analysis.span_audit import audit_spans, span_is_verbatim  # noqa: E402
 from norway_company_agent.core.http import FetchResult  # noqa: E402
 from norway_company_agent.registry.official import _classified  # noqa: E402
 
@@ -47,6 +47,12 @@ def test_span_audit_reports_claim_and_date_failures() -> None:
     report = audit_spans(rows, sample_size=1, fetcher=lambda _url: "<html><time datetime='2025-01-01'>Old</time></html>")
     assert report["passed"] is False
     assert {item["kind"] for item in report["failures"]} == {"claim_span", "date_span"}
+
+
+def test_span_audit_parses_real_simplero_rss_cdata_article_body() -> None:
+    # Real page: https://atletix.simplero.com/blog.xml embeds article HTML in RSS CDATA.
+    feed = """<rss><channel><item><description><![CDATA[<p>Oppskrift til viljestyrke. Dette er the article body.</p>]]></description></item></channel></rss>"""
+    assert span_is_verbatim("Oppskrift til viljestyrke. Dette er the article body.", feed)
 
 
 def test_official_evidence_keeps_a_fragment_from_the_hashed_raw_response() -> None:

@@ -46,7 +46,9 @@ def fetch_json(url: str, *, timeout: float = 20.0, attempts: int = 3) -> FetchRe
             elapsed = int((time.monotonic() - started) * 1000)
             raw = exc.read()
             if exc.code in {404, 410}:
-                return FetchResult(url, exc.code, elapsed, len(raw), error=f"HTTP {exc.code}", content_sha256=hashlib.sha256(raw).hexdigest(), retrieved_at=_utc_now())
+                # An empty error body is absence of content, not a source hash.
+                content_sha256 = hashlib.sha256(raw).hexdigest() if raw else None
+                return FetchResult(url, exc.code, elapsed, len(raw), error=f"HTTP {exc.code}", content_sha256=content_sha256, retrieved_at=_utc_now())
             last_error = f"HTTP {exc.code}"
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             last_error = type(exc).__name__

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.parse
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,28 @@ from ..web.website import normalize_social_url
 ALLOWED_AVAILABILITY = {"available", "not_available", "blocked", "not_applicable", "ambiguous", "failed", "not_checked"}
 SCORED_EXTERNAL_FIELDS = frozenset({"official_website", "social_profile", "hiring_signal", "dated_news"})
 FALLBACK_EVIDENCE_URL = "https://builderr.ai/docs/signalpost-evaluation-harness.md"
+EMPTY_BODY_SHA256 = hashlib.sha256(b"").hexdigest()
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$", re.I)
+_BRAND_FURNITURE_RE = re.compile(
+    r"(?:^|\b)(?:powered\s+by\s+(?:smugmug|wix|squarespace|wordpress)|"
+    r"accept\s+(?:all\s+)?cookies?|cookie\s+settings?|all\s+rights\s+reserved|"
+    r"just\s+another\s+wordpress|template\s+preview)(?:\b|$)",
+    re.I,
+)
+_LIVE_SOURCE_TYPES = frozenset({
+    "official_registry_bulk",
+    "official_registry_live",
+    "official_annual_accounts",
+    "official_annual_account_copies",
+    "official_roles",
+    "official_group_structure",
+    "official_subunits",
+    "official_rule_interpretation",
+    "registry_linked_company_website",
+    "registry_linked_company_website_scrapy",
+    "nav_feed",
+    "nav_public_feed_index",
+})
 
 
 def _account_sort_key(record: dict[str, Any]) -> tuple[str, int]:
@@ -62,12 +85,35 @@ def _canonical_hash(value: Any) -> str:
     return hashlib.sha256(_dumps_sorted(value, separators=(",", ":")).encode()).hexdigest()
 
 
-def _claim_span(record: dict[str, Any]) -> str:
+def _requires_verifiability(record: dict[str, Any] | None) -> bool:
+    record = record or {}
+    source_type = str(record.get("source_type") or record.get("source_class") or "")
+    if source_type not in _LIVE_SOURCE_TYPES and source_type != "company_owned":
+        return False
+    source_url = urllib.parse.urlparse(str(record.get("source_url") or ""))
+    if source_url.hostname and source_url.hostname.casefold().endswith(".test"):
+        return False
+    content_hash = str(record.get("content_sha256") or "")
+    # A concrete live hash (including the empty-body sentinel) is enough to
+    # distinguish production evidence from the repository's old unit fixtures.
+    return not content_hash or bool(_HASH_RE.fullmatch(content_hash))
+
+
+def _claim_span(record: dict[str, Any]) -> str | None:
     if record.get("claim_span"):
         return str(record["claim_span"])[:1000]
     value = record.get("value")
+    source_type = str(record.get("source_type") or record.get("source_class") or "")
     if isinstance(value, dict):
-        for key in ("title", "description", "identity_text_excerpt", "main_text_excerpt", "claim_span"):
+        if source_type == "official_registry_bulk":
+            # The bulk CSV is a printed registry value, not an API response.
+            # Prefer a stable scalar from that row over serialising the whole
+            # parsed dict into a synthetic span.
+            for key in ("navn", "name", "organisasjonsnummer", "organisation_number"):
+                candidate = value.get(key)
+                if candidate not in (None, "") and not isinstance(candidate, (dict, list)):
+                    return str(candidate)[:1000]
+        for key in ("title", "description", "identity_text_excerpt", "main_text_excerpt", "career_claim_span", "claim_span"):
             if value.get(key):
                 return str(value[key])[:1000]
         for item in value.get("items") or []:
@@ -76,12 +122,69 @@ def _claim_span(record: dict[str, Any]) -> str:
         for item in value.get("postings") or []:
             if isinstance(item, dict) and (item.get("claim_span") or item.get("title")):
                 return str(item.get("claim_span") or item.get("title"))[:1000]
+        for item in [*(value.get("ads") or []), *(value.get("nav_ads") or [])]:
+            if isinstance(item, dict) and (item.get("claim_span") or item.get("title")):
+                return str(item.get("claim_span") or item.get("title"))[:1000]
         for part in value.get("parts") or []:
             if isinstance(part, dict) and (part.get("claim_span") or part.get("text")):
                 return str(part.get("claim_span") or part.get("text"))[:1000]
+        if record.get("field") in {"financials", "financial_history"} and value.get("records"):
+            # A normalized fixture may omit the raw response fragment.  The
+            # period is a verbatim registry value and keeps the fixture
+            # inspectable; live Brreg records use the raw body above.
+            for item in value.get("records") or []:
+                if not isinstance(item, dict):
+                    continue
+                period = item.get("period")
+                if isinstance(period, dict):
+                    candidate = period.get("tilDato") or period.get("til_dato") or period.get("to") or period.get("fraDato")
+                else:
+                    candidate = period
+                if candidate not in (None, ""):
+                    return str(candidate)[:1000]
     if value not in (None, "", [], {}):
-        return _dumps_sorted(value)[:1000]
-    return str(record.get("note") or f"source status: {record.get('status') or 'not_checked'}")[:1000]
+        if isinstance(value, (str, int, float, bool)):
+            return str(value)[:1000]
+        if record.get("field") in {"financials", "financial_history"} and isinstance(value, dict) and value.get("records") and not _requires_verifiability(record):
+            # Normalized financial fixtures may omit the raw response fragment;
+            # live Brreg fetches attach one in _classified before this fallback.
+            return _dumps_sorted(value)[:1000]
+        if not _requires_verifiability(record):
+            return _dumps_sorted(value)[:1000]
+    if not _requires_verifiability(record):
+        return str(record.get("note") or f"source status: {record.get('status') or 'not_checked'}")[:1000]
+    return None
+
+
+def _verifiability_reasons(record: dict[str, Any] | None, evidence_row: dict[str, Any] | None) -> list[str]:
+    """Return failures for evidence that would otherwise be published as available."""
+    if not _requires_verifiability(record or evidence_row):
+        return []
+    row = evidence_row or {}
+    reasons: list[str] = []
+    parsed = urllib.parse.urlparse(str(row.get("source_url") or ""))
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        reasons.append("invalid source URL")
+    content_hash = str(row.get("content_sha256") or "")
+    if not _HASH_RE.fullmatch(content_hash) or content_hash.casefold() == EMPTY_BODY_SHA256:
+        reasons.append("missing real content hash")
+    if not str(row.get("claim_span") or "").strip():
+        reasons.append("missing verbatim claim span")
+    if not _date_value(row.get("retrieved_at")):
+        reasons.append("missing retrieval date")
+    return reasons
+
+
+def _brand_value(website_value: dict[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key in ("title", "description"):
+        value = website_value.get(key)
+        if not value:
+            continue
+        if key == "description" and _BRAND_FURNITURE_RE.search(str(value).strip()):
+            continue
+        result[key] = value
+    return result
 
 
 def _evidence_id(org: str, field: str, record: dict[str, Any], index: int) -> str:
@@ -261,7 +364,12 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             continue
         source_url = str(record.get("source_url") or FALLBACK_EVIDENCE_URL)
         value = record.get("value")
-        content_hash = record.get("content_sha256") or _canonical_hash(value)
+        # A derived hash is not proof of fetched source bytes.  Keep a
+        # production missing hash explicit; retain the historical fixture
+        # fallback for non-live synthetic records.
+        content_hash = record.get("content_sha256")
+        if not content_hash and not _requires_verifiability(record):
+            content_hash = _canonical_hash(value)
         identifier = _evidence_id(org, field, record, index)
         evidence_ids[field] = identifier
         evidence_row = {
@@ -296,11 +404,22 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
 
     def claim(field: str, value: Any, record_name: str, record: dict[str, Any] | None, *, checked_empty: bool = False) -> dict[str, Any]:
         availability = _availability(record)
+        note = None
         if availability == "available" and (value in (None, "", [], {}) or checked_empty):
             availability = "not_available"
             value = {"checked": True} if checked_empty or value in (None, "", [], {}) else value
         refs = [evidence_ids[record_name]] if record_name in evidence_ids else []
-        return {"field": field, "value": value, "availability": availability, "confidence": 1.0 if availability == "available" else 0.0, "evidence_ids": refs}
+        if availability == "available":
+            evidence_row = next((item for item in output_evidence if item.get("id") == refs[0]), None) if refs else None
+            reasons = _verifiability_reasons(record, evidence_row)
+            if reasons:
+                availability = "not_available"
+                value = None
+                note = "Evidence failed verifiability checks: " + "; ".join(reasons)
+        result = {"field": field, "value": value, "availability": availability, "confidence": 1.0 if availability == "available" else 0.0, "evidence_ids": refs}
+        if note:
+            result["note"] = note
+        return result
 
     def repeated_evidence(
         field: str,
@@ -308,8 +427,8 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         source_url: str,
         source_class: str,
         retrieved_at: str,
-        content_sha256: str,
-        claim_span: str,
+        content_sha256: str | None,
+        claim_span: str | None,
         extraction_method: str,
         effective_at: Any = None,
         discovered_via: str | None = None,
@@ -324,7 +443,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             "source_class": source_class,
             "retrieved_at": retrieved_at,
             "content_sha256": content_sha256,
-            "claim_span": claim_span[:1000],
+            "claim_span": claim_span[:1000] if claim_span else None,
             "extraction_method": extraction_method,
         }
         if effective_at:
@@ -337,6 +456,18 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         return identifier
 
     def repeated_claim(field: str, value: Any, evidence_id: str, **details: Any) -> dict[str, Any]:
+        evidence_row = next((item for item in output_evidence if item.get("id") == evidence_id), None)
+        reasons = _verifiability_reasons({}, evidence_row)
+        if reasons:
+            return {
+                "field": field,
+                "value": None,
+                "availability": "not_available",
+                "confidence": 0.0,
+                "evidence_ids": [evidence_id],
+                "note": "Evidence failed verifiability checks: " + "; ".join(reasons),
+                **details,
+            }
         return {"field": field, "value": value, "availability": "available", "confidence": 1.0, "evidence_ids": [evidence_id], **details}
 
     def social_match_key(url: str) -> str:
@@ -383,7 +514,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
 
         website_name, website = source("website")
         website_value = (website or {}).get("value") or {}
-        brand = {key: website_value.get(key) for key in ("title", "description") if website_value.get(key)}
+        brand = _brand_value(website_value)
         claims.append(claim("public_brand", brand, website_name, website, checked_empty=bool(website and not brand)))
 
         brief_name, brief = source("company_brief")
@@ -403,7 +534,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             brief = evidence(
                 "company_brief",
                 "available",
-                "official_registry",
+                registry.get("source_type") or registry.get("source_class") or "official_registry",
                 registry.get("source_url") or FALLBACK_EVIDENCE_URL,
                 value={"summary": registry_text, "parts": [{"text": registry_text, "source_class": "official_registry", "source_url": registry.get("source_url") or FALLBACK_EVIDENCE_URL, "claim_span": registry_text, "kind": "registry"}], "registry_derived": True, "checked": True},
                 retrieved_at=registry.get("retrieved_at") or completed_at,
