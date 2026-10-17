@@ -109,6 +109,40 @@ def test_zero_revenue_never_gets_a_direction_sentence() -> None:
     assert "revenue was unchanged" not in statements
 
 
+def test_negative_result_is_described_as_a_loss_not_a_margin() -> None:
+    # Fixture: planted negative operating result; the sentence must not make
+    # the negative result sound positive and must mention one account scope.
+    records = _base_records((100.0, 150.0))
+    financial = next(item for item in records if item["field"] == "financials")
+    financial["value"]["records"][-1]["operating_result"] = -25.0
+    financial["value"]["records"][-1]["annual_result"] = -30.0
+    brief = _brief(_profile(records))
+    signal = next(item for item in brief["signals"] if item["kind"] == "profitability")
+    assert "operating loss" in signal["statement"]
+    assert "margin" not in signal["statement"]
+    assert signal["statement"].count("selskap") == 1
+
+
+def test_positive_profitability_requires_positive_revenue_growth() -> None:
+    # Fixture: a positive result paired with a revenue decline must not be
+    # presented as growth or profitability.
+    records = _base_records((150.0, 100.0))
+    financial = next(item for item in records if item["field"] == "financials")
+    financial["value"]["records"][-1]["operating_result"] = 25.0
+    brief = _brief(_profile(records))
+    assert not any(item["kind"] == "profitability" for item in brief["signals"])
+
+
+def test_positive_profitability_is_allowed_with_positive_revenue_growth() -> None:
+    records = _base_records((100.0, 150.0))
+    financial = next(item for item in records if item["field"] == "financials")
+    financial["value"]["records"][-1]["operating_result"] = 25.0
+    brief = _brief(_profile(records))
+    signal = next(item for item in brief["signals"] if item["kind"] == "profitability")
+    assert "positive operating result" in signal["statement"]
+    assert "revenue increased" in signal["statement"]
+
+
 def test_careers_url_without_postings_does_not_infer_active_hiring() -> None:
     # Fixture: Builderr sample careers-page-only record; a URL is not an active posting.
     records = _base_records((100.0, 150.0))

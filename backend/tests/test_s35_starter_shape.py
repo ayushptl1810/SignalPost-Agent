@@ -115,7 +115,8 @@ def test_starter_projection_is_exact_and_does_not_mutate_rich_envelope() -> None
     assert all(set(value) == set(STARTER_MODULE_KEYS) for value in starter["modules"].values())
     assert set(starter["profile"]) == set(STARTER_PROFILE_KEYS)
     assert set(starter["profile"]["evidence"]) == set(STARTER_MODULES)
-    assert all(set(value) == set(STARTER_EVIDENCE_KEYS) for value in starter["profile"]["evidence"].values())
+    assert all(set(STARTER_EVIDENCE_KEYS).issubset(value) for value in starter["profile"]["evidence"].values())
+    assert "extraction_method" in starter["profile"]["evidence"]["website"]
 
     website = starter["profile"]["evidence"]["website"]["value"]
     assert set(website) == set(STARTER_WEBSITE_VALUE_KEYS)

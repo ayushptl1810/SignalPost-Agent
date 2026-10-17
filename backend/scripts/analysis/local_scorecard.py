@@ -341,7 +341,7 @@ def score(candidate_rows: list[dict[str, Any]], pool_rows: list[dict[str, Any]],
     recall = _local_recall(candidate_rows, pool_rows, extra_pool_rows)
     precision_evidence = _precision_evidence(candidate_rows, labels)
     synthesis = _synthesis(candidate_rows)
-    ux = _ux(report_path or "submission/smoke-100/report.html")
+    ux = _ux(report_path or "submission/smoke-100/viewer.html")
     runtime = _run_metrics(candidate_path or "submission/smoke-100/envelopes.jsonl")
     categories = {
         "recall_and_coverage": {"weight": 50, "ratio": recall["average_recall"], "points": round(50 * recall["average_recall"], 6) if recall["average_recall"] is not None else None, "comparability": recall["comparability"]},
@@ -419,7 +419,7 @@ def main() -> None:
     pool = [row for path in args.pool for row in read_jsonl(path)]
     extra = [row for path in args.extra_verified_facts for row in read_jsonl(path)]
     labels = read_jsonl(args.audit_labels) if args.audit_labels else []
-    result = score(candidate, pool, extra_pool_rows=extra, labels=labels, report_path=args.report or "submission/smoke-100/report.html", baseline_rows=baseline, baseline_report_path=args.baseline_report, candidate_path=args.candidate, baseline_path=args.baseline)
+    result = score(candidate, pool, extra_pool_rows=extra, labels=labels, report_path=args.report or "submission/smoke-100/viewer.html", baseline_rows=baseline, baseline_report_path=args.baseline_report, candidate_path=args.candidate, baseline_path=args.baseline)
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

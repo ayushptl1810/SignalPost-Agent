@@ -15,7 +15,7 @@
       "blocked": 4
     },
     "dated_news": {
-      "available": 5
+      "available": 36
     },
     "group_links": {
       "not_available": 92,
@@ -25,7 +25,8 @@
       "not_available": 100
     },
     "latest_annual_accounts": {
-      "available": 100
+      "available": 99,
+      "ambiguous": 1
     },
     "leadership": {
       "available": 100
@@ -40,8 +41,9 @@
       "blocked": 4
     },
     "public_activity": {
-      "not_available": 96,
-      "blocked": 4
+      "not_available": 95,
+      "available": 2,
+      "blocked": 3
     },
     "public_brand": {
       "available": 10,
@@ -70,9 +72,9 @@
     "hiring_nav_titles": 0,
     "activity_markup_claim_spans": 0,
     "activity_crawl_date_items": 0,
-    "activity_old_items_informational": 5,
+    "activity_old_items_informational": 6,
     "brief_cta_prefixes": 0,
-    "total": 5,
+    "total": 6,
     "passed": true
   },
   "passed": true

@@ -159,7 +159,8 @@ def _external_mirror_errors(row: dict[str, Any]) -> list[dict[str, Any]]:
         proof = evidence_by_id.get(str(refs[0])) or {} if refs else {}
         if claim.get("field") == "social_profile":
             value = str(claim.get("value") or "")
-            host = value.split("/", 3)[2].removeprefix("www.") if "://" in value else ""
+            parsed = urllib.parse.urlparse(value if "://" in value else "https://" + value)
+            host = (parsed.hostname or "").removeprefix("www.")
             expected_handles.append({"platform": host.split(".", 1)[0], "url": value, "rightsStatus": "approved"})
         elif claim.get("field") == "dated_news":
             details = claim.get("value_details") or {}

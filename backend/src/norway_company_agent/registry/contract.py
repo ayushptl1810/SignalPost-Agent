@@ -307,9 +307,51 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
 
     signals: list[dict[str, Any]] = []
     inferences: list[dict[str, Any]] = []
+    revenue_increased = False
     financials = (profile.get("evidence") or {}).get("financials") or {}
     records = ((financials.get("value") or {}).get("records") or []) if isinstance(financials, dict) else []
     ordered = sorted((item for item in records if isinstance(item, dict)), key=_period_end, reverse=True)
+
+    def add_profitability_signal(newest: dict[str, Any], evidence_refs: list[str], *, revenue_grew: bool) -> None:
+        operating_result = _as_number(newest.get("operating_result"))
+        annual_result = _as_number(newest.get("annual_result"))
+        result_value = operating_result if operating_result is not None else annual_result
+        result_kind = "operating result" if operating_result is not None else "annual result"
+        if operating_result is not None and operating_result < 0:
+            result_value = operating_result
+            result_kind = "operating loss"
+        elif annual_result is not None and annual_result < 0:
+            result_value = annual_result
+            result_kind = "net loss"
+        elif result_value is not None and result_value > 0 and revenue_grew:
+            result_kind = "positive operating result" if operating_result is not None else "positive annual result"
+        else:
+            result_value = None
+        if result_value is None:
+            return
+        result_signal_id = "signal_profitability"
+        scope = _account_scope(newest)
+        currency_code = _account_currency(newest).upper()
+        currency = currency_code or "currency not reported"
+        result_statement = f"The latest {scope or 'account'} filing reports a {result_kind} of {result_value:g} {currency}."
+        if result_kind.startswith("positive"):
+            result_statement = result_statement[:-1] + " while revenue increased."
+        signals.append({
+            "id": result_signal_id,
+            "kind": "profitability",
+            "statement": result_statement,
+            "value": {
+                "period": _period_end(newest),
+                "scope": scope or None,
+                "currency": currency_code or None,
+                "result": result_value,
+                "result_kind": result_kind,
+            },
+            "evidence_ids": evidence_refs,
+        })
+        if result_kind.startswith("positive"):
+            inferences.append({"statement": "The latest comparable filing supports positive profitability alongside revenue growth.", "signal_ids": [result_signal_id, "signal_revenue_change"]})
+
     if len(ordered) >= 2:
         newest = ordered[0]
         newest_scope = _account_scope(newest)
@@ -333,8 +375,8 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
             previous = comparable[0]
             current_revenue = _as_number(newest.get("revenue"))
             previous_revenue = _as_number(previous.get("revenue"))
-            if current_revenue in (None,) or previous_revenue in (None, 0.0) or current_revenue == 0.0:
-                reason = "a comparable retained period has no retained revenue value" if current_revenue is None or previous_revenue is None else "a comparable retained period has zero revenue"
+            if current_revenue is None or previous_revenue is None or current_revenue <= 0.0 or previous_revenue <= 0.0:
+                reason = "a comparable retained period has no retained revenue value" if current_revenue is None or previous_revenue is None else "a comparable retained period does not have two positive revenue values"
                 signals.append({
                     "id": "signal_financial_comparison",
                     "kind": "financial_comparison",
@@ -346,9 +388,14 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
                 change = current_revenue - previous_revenue
                 percent = round(change / abs(previous_revenue) * 100, 2)
                 direction = "increased" if change > 0 else "decreased" if change < 0 else "was unchanged"
+                revenue_increased = change > 0 and current_revenue > 0 and previous_revenue > 0
                 signal_id = "signal_revenue_change"
                 signals.append({"id": signal_id, "kind": "revenue_change", "statement": f"Revenue {direction} between the two latest comparable filed years.", "value": {"from_period": _period_end(previous), "to_period": _period_end(newest), "scope": newest_scope, "currency": newest_currency.upper(), "from": previous_revenue, "to": current_revenue, "change": change, "change_percent": percent}, "evidence_ids": evidence_refs})
                 inferences.append({"statement": f"The latest comparable filing shows that revenue {direction}.", "signal_ids": [signal_id]})
+
+        add_profitability_signal(newest, evidence_refs, revenue_grew=revenue_increased)
+    elif ordered:
+        add_profitability_signal(ordered[0], refs("latest_annual_accounts", "accounts_history", "financials"), revenue_grew=False)
 
     identity = available("legal_identity")
     identity_value = (identity or {}).get("value") or {}
@@ -405,7 +452,7 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
     signal_by_kind = {str(item.get("kind")): item for item in signals}
     area_specs = {
         "company_brief": ("Company brief", ("company_brief", "legal_identity"), ()),
-        "latest_financials": ("Latest financials", ("latest_annual_accounts", "accounts_history", "financials"), ("revenue_change", "financial_comparison")),
+        "latest_financials": ("Latest financials", ("latest_annual_accounts", "accounts_history", "financials"), ("profitability", "revenue_change", "financial_comparison")),
         "who_runs_it": ("Who runs it", ("leadership", "legal_identity"), ("leadership_change",)),
         "working_here": ("Working here", ("hiring", "legal_identity"), ("hiring_signal",)),
         "recent_activity": ("Recent activity", ("public_activity", "registered_workplaces"), ("latest_dated_news", "new_sub_unit")),
@@ -561,8 +608,15 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         return {"field": field, "value": value, "availability": "available", "confidence": 1.0, "evidence_ids": [evidence_id], **details}
 
     def social_match_key(url: str) -> str:
-        parsed = urllib.parse.urlparse(url)
+        parsed = urllib.parse.urlparse(url if "://" in url else "https://" + url)
         return f"{(parsed.hostname or '').casefold().removeprefix('www.')}{parsed.path.casefold()}"
+
+    def builderr_social_value(url: str) -> str:
+        """Use Builderr's stable display key without changing the source URL."""
+        parsed = urllib.parse.urlparse(url if "://" in url else "https://" + url)
+        host = (parsed.hostname or "").casefold().removeprefix("www.")
+        path = parsed.path.rstrip("/").casefold()
+        return host + path + (f"?{parsed.query.casefold()}" if parsed.query else "")
 
     def social_link_proof(website: dict[str, Any], social_url: str) -> tuple[str, str, str, str]:
         value = website.get("value") or {}
@@ -723,7 +777,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                 seen_social.add(canonical)
                 source_url, claim_span, method, content_hash = social_link_proof(website, canonical)
                 social_id = repeated_evidence("social_profile", source_url=source_url, source_class="company_owned", retrieved_at=str(website.get("retrieved_at") or completed_at), content_sha256=content_hash, claim_span=claim_span, extraction_method=method)
-                claims.append(repeated_claim("social_profile", canonical, social_id, match_key=social_match_key(canonical)))
+                claims.append(repeated_claim("social_profile", builderr_social_value(canonical), social_id, match_key=social_match_key(canonical)))
 
         hiring_source = hiring if isinstance(hiring, dict) else None
         if hiring_source:

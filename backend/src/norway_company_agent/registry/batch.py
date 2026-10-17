@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from ..core.evidence import evidence, utc_now
+from ..core.evidence import evidence, infer_extraction_method, utc_now
 from .contract import ALLOWED_AVAILABILITY, SCORED_EXTERNAL_FIELDS, build_contract_sections
 from .official import BRREG_ENTITY, accounting_obligation_assessment, normalize_entity
 from ..core.http import FetchResult, fetch_json
@@ -172,6 +172,12 @@ def _starter_evidence_record(
     projected["retrieved_at"] = projected["retrieved_at"] or completed_at
     if module == "website":
         projected["value"] = _starter_website_value(projected["value"], projected["content_sha256"])
+        # The starter does not require this receipt field, but SignalPost's
+        # primary output does for every published website row. Keep it as an
+        # additive path so the original starter fields remain byte-compatible.
+        projected["extraction_method"] = source.get("extraction_method") or infer_extraction_method(
+            str(projected.get("source_type") or ""), field=str(projected.get("field") or module)
+        )
     return projected
 
 

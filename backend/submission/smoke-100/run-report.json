@@ -1,9 +1,13 @@
 {
-  "run_id": "s37-m7-smoke-final",
-  "started_at": "2026-10-17T06:09:42.162546Z",
-  "completed_at": "2026-10-17T06:13:11.493551Z",
+  "run_id": "s40-smoke-100",
+  "started_at": "2026-10-17T14:07:40.786841Z",
+  "completed_at": "2026-10-17T14:11:50.619534Z",
   "envelope_shape": "starter",
-  "full_envelope_path": "out/s37-m7-smoke-final/envelopes.full.jsonl",
+  "full_envelope_path": "submission/smoke-100/envelopes.full.jsonl",
+  "output_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/submission/smoke-100/envelopes.jsonl",
+  "profiles_output_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/submission/smoke-100/profiles.jsonl",
+  "viewer_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/submission/smoke-100/viewer.html",
+  "viewer_error": null,
   "expected_count": 100,
   "emitted_envelopes": 100,
   "resumed_profiles": 0,
@@ -22,7 +26,13 @@
     "registry_snapshot_sha256": "8483831efe73d873460e4c6765c98f46a1937a59b763c074ea32a6d2e657bc70",
     "registry_rows_scanned": 1172258,
     "requested": 100,
-    "selected": 100
+    "selected": 100,
+    "snapshot_preparation": {
+      "mode": "snapshot",
+      "path": "data/brreg-enheter.csv",
+      "resumed_bytes": 0,
+      "attempts": 0
+    }
   },
   "network_preflight": {
     "passed": true,
@@ -38,23 +48,23 @@
         "2606:4700:10::ac42:93f3"
       ]
     },
-    "checked_at": 1792217382.16254
+    "checked_at": 1792246075.274506
   },
   "warnings": [
-    "NAV index is more than 7 days old (built_at 2026-10-08T14:46:08.654917Z; age 8.642 days); refresh recommended"
+    "NAV index is more than 7 days old (built_at 2026-10-08T14:46:08.654917Z; age 8.973 days); refresh recommended"
   ],
   "operations": {
-    "requests": 1084,
-    "bytes": 29217622,
+    "requests": 1081,
+    "bytes": 28078956,
     "third_party_cost_usd": 0.0,
     "phase_timings_ms": {
-      "discovery": 1227575.0,
-      "activity": 141.338,
-      "hiring": 178.839,
-      "brief": 87.412,
-      "dns": 6134.727,
-      "fetch": 19912.019,
-      "parse": 148.08
+      "discovery": 1364383.0,
+      "activity": 174.535,
+      "hiring": 172.947,
+      "brief": 43.518,
+      "dns": 6907.247,
+      "fetch": 23200.624,
+      "parse": 241.132
     },
     "nav_live_rejection_reasons": {
       "inactive": 0,
@@ -65,11 +75,11 @@
     },
     "run_budget_seconds": 1500.0,
     "run_budget_source": "default",
-    "p50_ms": 781,
-    "p95_ms": 1132,
+    "p50_ms": 854,
+    "p95_ms": 1871,
     "website_failure_counts": {},
     "failed_to_not_available_by_reason": {
-      "nxdomain": 101,
+      "nxdomain": 96,
       "insufficient_evidence": 3,
       "no_candidates": 1
     },
@@ -78,27 +88,27 @@
     "processes": 8,
     "discovery_processes": 8,
     "workers": 16,
-    "wall_time_seconds": 193.8,
+    "wall_time_seconds": 235.626,
     "phase_timings_ms_average_per_company": {
-      "discovery": 12275.75,
-      "activity": 1.413,
-      "hiring": 1.788,
-      "brief": 0.874,
-      "dns": 61.347,
-      "fetch": 199.12,
-      "parse": 1.481
+      "discovery": 13643.83,
+      "activity": 1.745,
+      "hiring": 1.729,
+      "brief": 0.435,
+      "dns": 69.072,
+      "fetch": 232.006,
+      "parse": 2.411
     },
     "budget_phase_end": "open",
     "budget_thresholds": {
       "soft_fraction": 0.8,
       "hard_fraction": 0.95
     },
-    "max_rss_mb": 383.375,
-    "max_rss_self_mb": 223.828,
-    "max_rss_children_mb": 159.547,
+    "max_rss_mb": 439.922,
+    "max_rss_self_mb": 276.297,
+    "max_rss_children_mb": 163.625,
     "max_rss": {
-      "self_mb": 223.828,
-      "children_mb": 159.547
+      "self_mb": 276.297,
+      "children_mb": 163.625
     },
     "website_candidate_sources": {
       "wikidata_p856": {
@@ -131,37 +141,37 @@
     "discovery": {
       "mode": "g4",
       "second_chance": {
-        "attempted": 40,
+        "attempted": 33,
         "recovered": 0,
         "recovered_published": 0,
         "failure_kind_counts": {
-          "connect": 42,
+          "connect": 40,
           "resolution": 1,
-          "timeout": 21
+          "timeout": 26
         },
         "selected_by_reason": {
           "strong_source": 9,
-          "timeout_connect": 40,
+          "timeout_connect": 41,
           "reresolved_host": 3
         },
         "cap_hit": true,
-        "skipped": 12,
-        "elapsed_seconds": 90.012
+        "skipped": 20,
+        "elapsed_seconds": 90.005
       },
       "processes": 8,
       "workers": 16,
       "discovery_processes": 8,
       "companies": 100,
       "timeouts": 0,
-      "total_runtime_seconds": 193.8,
-      "seconds_per_company": 9.026,
+      "total_runtime_seconds": 235.627,
+      "seconds_per_company": 10.577,
       "per_company_seconds": {
-        "count": 136,
-        "p50": 7.143,
-        "p90": 17.319
+        "count": 129,
+        "p50": 9.598,
+        "p90": 19.441
       },
-      "seconds_per_company_p50": 7.143,
-      "seconds_per_company_p90": 17.319,
+      "seconds_per_company_p50": 9.598,
+      "seconds_per_company_p90": 19.441,
       "limits": {
         "name_derived_timeout_seconds": 10.0,
         "name_derived_total_seconds": 9.0,
@@ -171,47 +181,47 @@
       "g4_name_postcode": {
         "enabled": true,
         "would_publish": 4,
-        "audit_path": "out/s37-m7-smoke-final/g4-name-postcode-audit.jsonl"
+        "audit_path": "submission/smoke-100/g4-name-postcode-audit.jsonl"
       },
       "g4_registry_floor": {
         "enabled": true,
         "would_publish": 3,
-        "audit_path": "out/s37-m7-smoke-final/g4-registry-floor-audit.jsonl"
+        "audit_path": "submission/smoke-100/g4-registry-floor-audit.jsonl"
       },
       "g4_related_demoted_audit": {
         "rows": 0,
-        "audit_path": "out/s37-m7-smoke-final/g4-related-demoted-audit.jsonl"
+        "audit_path": "submission/smoke-100/g4-related-demoted-audit.jsonl"
       },
       "g4_name_variants": {
         "enabled": false
       },
-      "name_derived_homepage_only": 231,
+      "name_derived_homepage_only": 211,
       "enrichment_attempted": 5,
       "enrichment_failed": 1,
       "failed_to_not_available_by_reason": {
-        "nxdomain": 101,
+        "nxdomain": 96,
         "insufficient_evidence": 3,
         "no_candidates": 1
       },
       "mean_requests_per_candidate_by_source": {
-        "name_derived_distinctive_com": 2.484,
-        "name_derived_no": 2.725,
+        "name_derived_distinctive_com": 2.445,
+        "name_derived_no": 2.505,
         "registry_email_domain": 5.348,
         "registry_website": 5.333,
         "subunit_website_or_email_domain": 5.0
       },
       "requests_by_source": {
-        "name_derived_no": 297,
-        "name_derived_distinctive_com": 303,
-        "registry_website": 32,
+        "name_derived_distinctive_com": 269,
+        "name_derived_no": 253,
         "registry_email_domain": 123,
+        "registry_website": 32,
         "subunit_website_or_email_domain": 15
       },
       "candidate_counts_by_source": {
-        "name_derived_no": 109,
-        "name_derived_distinctive_com": 122,
-        "registry_website": 6,
+        "name_derived_distinctive_com": 110,
+        "name_derived_no": 101,
         "registry_email_domain": 23,
+        "registry_website": 6,
         "subunit_website_or_email_domain": 3
       },
       "run_budget_seconds": 1500.0,
@@ -221,12 +231,12 @@
       "source_yield": {
         "name_derived_distinctive_com": {
           "candidates": 632,
-          "verified": 56,
+          "verified": 54,
           "published": 0
         },
         "name_derived_no": {
           "candidates": 639,
-          "verified": 63,
+          "verified": 61,
           "published": 5
         },
         "registry_email_domain": {
@@ -249,14 +259,38 @@
         "path": "data/nav-employer-index.jsonl",
         "complete": true,
         "built_at": "2026-10-08T14:46:08.654917Z",
-        "age_days": 8.642,
-        "freshness_warning": "NAV index is more than 7 days old (built_at 2026-10-08T14:46:08.654917Z; age 8.642 days); refresh recommended",
+        "age_days": 8.973,
+        "freshness_warning": "NAV index is more than 7 days old (built_at 2026-10-08T14:46:08.654917Z; age 8.973 days); refresh recommended",
         "stale": false
       }
+    },
+    "third_party_news": {
+      "enabled": false,
+      "companies": 0,
+      "items": 0,
+      "requests": 0,
+      "bytes": 0,
+      "candidates": 0,
+      "verified": 0,
+      "published": 0,
+      "source_yield": {
+        "gdelt_news": {
+          "candidates": 0,
+          "verified": 0,
+          "published": 0
+        },
+        "google_news_rss": {
+          "candidates": 0,
+          "verified": 0,
+          "published": 0
+        }
+      },
+      "rejection_reasons": {},
+      "companies_skipped_or_incomplete": 0
     }
   },
   "failed_to_not_available_by_reason": {
-    "nxdomain": 101,
+    "nxdomain": 96,
     "insufficient_evidence": 3,
     "no_candidates": 1
   },
@@ -343,37 +377,37 @@
   "discovery": {
     "mode": "g4",
     "second_chance": {
-      "attempted": 40,
+      "attempted": 33,
       "recovered": 0,
       "recovered_published": 0,
       "failure_kind_counts": {
-        "connect": 42,
+        "connect": 40,
         "resolution": 1,
-        "timeout": 21
+        "timeout": 26
       },
       "selected_by_reason": {
         "strong_source": 9,
-        "timeout_connect": 40,
+        "timeout_connect": 41,
         "reresolved_host": 3
       },
       "cap_hit": true,
-      "skipped": 12,
-      "elapsed_seconds": 90.012
+      "skipped": 20,
+      "elapsed_seconds": 90.005
     },
     "processes": 8,
     "workers": 16,
     "discovery_processes": 8,
     "companies": 100,
     "timeouts": 0,
-    "total_runtime_seconds": 193.8,
-    "seconds_per_company": 9.026,
+    "total_runtime_seconds": 235.627,
+    "seconds_per_company": 10.577,
     "per_company_seconds": {
-      "count": 136,
-      "p50": 7.143,
-      "p90": 17.319
+      "count": 129,
+      "p50": 9.598,
+      "p90": 19.441
     },
-    "seconds_per_company_p50": 7.143,
-    "seconds_per_company_p90": 17.319,
+    "seconds_per_company_p50": 9.598,
+    "seconds_per_company_p90": 19.441,
     "limits": {
       "name_derived_timeout_seconds": 10.0,
       "name_derived_total_seconds": 9.0,
@@ -383,47 +417,47 @@
     "g4_name_postcode": {
       "enabled": true,
       "would_publish": 4,
-      "audit_path": "out/s37-m7-smoke-final/g4-name-postcode-audit.jsonl"
+      "audit_path": "submission/smoke-100/g4-name-postcode-audit.jsonl"
     },
     "g4_registry_floor": {
       "enabled": true,
       "would_publish": 3,
-      "audit_path": "out/s37-m7-smoke-final/g4-registry-floor-audit.jsonl"
+      "audit_path": "submission/smoke-100/g4-registry-floor-audit.jsonl"
     },
     "g4_related_demoted_audit": {
       "rows": 0,
-      "audit_path": "out/s37-m7-smoke-final/g4-related-demoted-audit.jsonl"
+      "audit_path": "submission/smoke-100/g4-related-demoted-audit.jsonl"
     },
     "g4_name_variants": {
       "enabled": false
     },
-    "name_derived_homepage_only": 231,
+    "name_derived_homepage_only": 211,
     "enrichment_attempted": 5,
     "enrichment_failed": 1,
     "failed_to_not_available_by_reason": {
-      "nxdomain": 101,
+      "nxdomain": 96,
       "insufficient_evidence": 3,
       "no_candidates": 1
     },
     "mean_requests_per_candidate_by_source": {
-      "name_derived_distinctive_com": 2.484,
-      "name_derived_no": 2.725,
+      "name_derived_distinctive_com": 2.445,
+      "name_derived_no": 2.505,
       "registry_email_domain": 5.348,
       "registry_website": 5.333,
       "subunit_website_or_email_domain": 5.0
     },
     "requests_by_source": {
-      "name_derived_no": 297,
-      "name_derived_distinctive_com": 303,
-      "registry_website": 32,
+      "name_derived_distinctive_com": 269,
+      "name_derived_no": 253,
       "registry_email_domain": 123,
+      "registry_website": 32,
       "subunit_website_or_email_domain": 15
     },
     "candidate_counts_by_source": {
-      "name_derived_no": 109,
-      "name_derived_distinctive_com": 122,
-      "registry_website": 6,
+      "name_derived_distinctive_com": 110,
+      "name_derived_no": 101,
       "registry_email_domain": 23,
+      "registry_website": 6,
       "subunit_website_or_email_domain": 3
     },
     "run_budget_seconds": 1500.0,
@@ -433,12 +467,12 @@
     "source_yield": {
       "name_derived_distinctive_com": {
         "candidates": 632,
-        "verified": 56,
+        "verified": 54,
         "published": 0
       },
       "name_derived_no": {
         "candidates": 639,
-        "verified": 63,
+        "verified": 61,
         "published": 5
       },
       "registry_email_domain": {
@@ -461,8 +495,8 @@
       "path": "data/nav-employer-index.jsonl",
       "complete": true,
       "built_at": "2026-10-08T14:46:08.654917Z",
-      "age_days": 8.642,
-      "freshness_warning": "NAV index is more than 7 days old (built_at 2026-10-08T14:46:08.654917Z; age 8.642 days); refresh recommended",
+      "age_days": 8.973,
+      "freshness_warning": "NAV index is more than 7 days old (built_at 2026-10-08T14:46:08.654917Z; age 8.973 days); refresh recommended",
       "stale": false
     }
   },

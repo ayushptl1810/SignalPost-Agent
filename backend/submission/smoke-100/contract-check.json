@@ -4,7 +4,7 @@
   "expected_count": 100,
   "scored_value_type_counts": {
     "dated_news": {
-      "available|string": 5
+      "available|string": 36
     },
     "hiring_signal": {},
     "official_website": {
@@ -31,5 +31,5 @@
     "invalid_states": [],
     "contract_errors": []
   },
-  "input_count": 100
+  "input_count": null
 }

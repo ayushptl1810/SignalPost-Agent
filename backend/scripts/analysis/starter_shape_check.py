@@ -16,10 +16,10 @@ from norway_company_agent.registry.batch import (
 )
 
 
-def _diff(path: str, actual: Iterable[str], expected: Iterable[str]) -> dict[str, Any] | None:
+def _diff(path: str, actual: Iterable[str], expected: Iterable[str], *, allowed_extra: Iterable[str] = ()) -> dict[str, Any] | None:
     actual_set = set(actual)
     expected_set = set(expected)
-    extra = sorted(actual_set - expected_set)
+    extra = sorted(actual_set - expected_set - set(allowed_extra))
     missing = sorted(expected_set - actual_set)
     if not extra and not missing:
         return None
@@ -66,7 +66,12 @@ def check_rows(rows: list[dict[str, Any]], shape: dict[str, Any]) -> list[dict[s
             if not isinstance(value, dict):
                 differences.append({"path": f"{prefix}.profile.evidence.{module}", "extra": [], "missing": list(shape["evidence"])})
                 continue
-            difference = _diff(f"{prefix}.profile.evidence.{module}", value.keys(), shape["evidence"])
+            difference = _diff(
+                f"{prefix}.profile.evidence.{module}",
+                value.keys(),
+                shape["evidence"],
+                allowed_extra=("extraction_method",),
+            )
             if difference:
                 differences.append(difference)
             if module == "website":

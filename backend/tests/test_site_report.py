@@ -116,6 +116,26 @@ class SiteReportTests(unittest.TestCase):
         self.assertIn("'Oct'", report)
         self.assertIn("2025-12-31", report)
 
+    def test_viewer_uses_readable_claim_values_and_collapsed_details(self) -> None:
+        # Fixture: Builderr-style profile values with structured financial,
+        # hiring, refresh and activity data; visible UI text must not be a raw
+        # JSON dump, while full retained objects remain inspectable.
+        row = {
+            "organisation_number": "912345678",
+            "profile": {"name": "Example AS"},
+            "claims": [
+                {"field": "latest_annual_accounts", "availability": "available", "value": {"period": {"tilDato": "2025-12-31"}, "currency": "NOK", "account_type": "SELSKAP"}, "evidence_ids": []},
+                {"field": "hiring", "availability": "available", "value": {"postings": [{"title": "Developer", "url": "https://example.no/jobs/developer"}], "careers_page_url": "https://example.no/careers"}, "evidence_ids": []},
+                {"field": "refresh_metadata", "availability": "available", "value": {"run_id": "run-1", "run_metrics": {"requests": 2, "bytes": 40}}, "evidence_ids": []},
+                {"field": "public_activity", "availability": "available", "value": {"items": [{"title": f"News {index}", "published_at": f"2026-10-{17-index:02d}T10:00:00+02:00", "url": "https://example.no/news"} for index in range(7)]}, "evidence_ids": []},
+            ],
+            "evidence": [],
+        }
+        report = build_report([row])
+        for marker in ("formatFinancialPeriod", "period end", "scope", "currency", "Show full retained details", "JSON.stringify(value, null, 2)", "recentNewsList", "5", "more"):
+            self.assertIn(marker, report)
+        self.assertIn("${items.length-5} more", report)
+
     def test_section_completeness_flags_registry_fact_loss(self) -> None:
         row = {
             "organisation_number": "912345678",

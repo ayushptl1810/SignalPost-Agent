@@ -79,10 +79,18 @@ if not result["passed"]:
     raise SystemExit(json.dumps(result, indent=2))
 print(json.dumps(result))
 PY
-echo "[6/7] starter shape check"
+echo "[6/9] starter shape check"
 run_clean run python scripts/analysis/starter_shape_check.py \
   out/clean-machine/envelopes.jsonl
-echo "[7/7] full-shape contract self-check"
+echo "[7/9] saved starter path/type conformance"
+run_clean run python scripts/analysis/starter_fixture_check.py \
+  --starter tests/fixtures/starter_10/envelopes.jsonl \
+  --primary out/clean-machine/envelopes.jsonl \
+  --organisations tests/fixtures/starter_10/orgs10.jsonl
+echo "[8/9] primary receipt completeness"
+run_clean run python scripts/analysis/receipt_check.py \
+  out/clean-machine/envelopes.jsonl
+echo "[9/9] full-shape contract self-check"
 run_clean run python scripts/analysis/contract_check.py \
   --envelopes out/clean-machine/envelopes.full.jsonl \
   --organisations "$organisations"
