@@ -238,7 +238,11 @@ def _name_postcode_domain_matches_legal_name(profile: dict[str, Any], domain: st
     label = str(domain or "").split(".", 1)[0].casefold()
     if not any(expected) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", label):
         return False
-    return label.replace("-", "") in expected
+    # Domains cannot carry Norwegian letters.  The legal-name tokenizer also
+    # canonicalises common ``oe``/``aa`` spellings, so compare that canonical
+    # domain form as well as the literal slug.  This keeps the exact-slug
+    # rule intact while accepting lodoenbygg.no for LØDØEN BYGG AS.
+    return label.replace("-", "") in expected or "".join(_tokens(label)) in expected
 
 
 def _registered_person_match(profile: dict[str, Any], text: str) -> bool:
@@ -662,6 +666,20 @@ def assess_g4_ownership(
     )
     branch_site = _place_qualifier_missing_from_domain(profile, final_domain, _place, _municipality)
     would_publish_name_postcode = would_publish_name_postcode and not branch_site
+    # Search results are only nominations, but a live .no homepage can use the
+    # same conservative name+postcode rule as the audited name-derived route.
+    # Keep every existing identity, directory, related-entity, delegated-contact,
+    # multi-number, parking, sports-name, and branch-site veto in force.
+    would_publish_search_fill_name_postcode = bool(
+        candidate_source == "search_fill"
+        and final_domain.endswith(".no")
+        and safe
+        and name_match
+        and postcode_match
+        and name_postcode_domain_match
+        and not signals.get("sports_name_only")
+        and not branch_site
+    )
     name_postcode_guard = bool(own_org_evidence or (postcode_match and name_match and name_postcode_domain_match))
     if exact_org_number:
         rule = "g4_exact_org_number"
@@ -677,6 +695,8 @@ def assess_g4_ownership(
         rule = "g4_registry_exact_identity"
     elif allow_name_postcode and would_publish_name_postcode and name_postcode_guard:
         rule = "g4_name_derived_postcode"
+    elif allow_name_postcode and would_publish_search_fill_name_postcode and name_postcode_guard:
+        rule = "search_fill_name_derived_postcode"
     else:
         rule = None
     # This is the sole G4 exception to brand/chain related-only demotion.  All
@@ -709,6 +729,7 @@ def assess_g4_ownership(
         "evidence_span": _g4_evidence_span(g4_text, name_match=name_match, address_match=address_match, registry_tie=registry_tie, registry_exact_identity=registry_exact_identity or exact_org_number),
         "g4_signals": {"legal_name_all_tokens": name_match, "registered_street_and_postcode": address_match, "registered_postcode": postcode_match, "registry_candidate_tie": registry_tie, "registry_exact_identity": registry_exact_identity, "exact_org_number": exact_org_number, "registry_declared": registry_declared, "registry_declared_floor": registry_declared_floor, "related_only": bool(related.get("related_only")), "registered_person_match": _registered_person_match(profile, g4_text), "name_postcode_domain_match": name_postcode_domain_match, "name_postcode_guard": name_postcode_guard},
         "would_publish_name_postcode": would_publish_name_postcode,
+        "would_publish_search_fill_name_postcode": would_publish_search_fill_name_postcode,
         "would_publish_registry_floor": bool(registry_declared_floor.get("publishable")),
         "related_only": related,
     }

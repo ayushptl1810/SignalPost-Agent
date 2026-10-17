@@ -87,6 +87,32 @@ def resolve_search_fill_enabled(flag_value: bool | None, env: Mapping[str, str] 
     return True if flag_value is None else bool(flag_value)
 
 
+def resolve_search_workers(value: int | None = None, env: Mapping[str, str] | None = None) -> int:
+    """Resolve the bounded optional-search worker count without affecting keyless runs."""
+    values = os.environ if env is None else env
+    raw = value if value is not None else values.get("SIGNALPOST_SEARCH_WORKERS", "6")
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 6
+
+
+def resolve_search_wall_cap(run_budget_seconds: float | None, env: Mapping[str, str] | None = None, *, configured: bool = True) -> float:
+    """Bound search to a quarter of the run budget, never over 300 seconds."""
+    if not configured:
+        return 0.0
+    values = os.environ if env is None else env
+    budget = float(run_budget_seconds or DEFAULT_RUN_BUDGET_SECONDS)
+    cap = min(max(0.0, 0.25 * budget), 300.0)
+    raw = values.get("SIGNALPOST_SEARCH_WALL_SECONDS")
+    if raw not in (None, ""):
+        try:
+            cap = min(cap, max(0.0, float(raw)))
+        except (TypeError, ValueError):
+            pass
+    return cap
+
+
 def resolve_registry_floor_enabled(no_flag: bool, env: Mapping[str, str] | None = None) -> bool:
     """Enable the registry-declared URL floor unless explicitly disabled."""
     values = os.environ if env is None else env
@@ -555,6 +581,80 @@ def run_search_fill(
     return None, operation
 
 
+_SEARCH_DIAGNOSTIC_VETO_KEYS = (
+    "blocked_host",
+    "directory_marker",
+    "listing_path_marker",
+    "third_party_marker",
+    "contradicted",
+    "group_related_only",
+    "related_only",
+    "parking_marker",
+    "delegated_contact",
+    "sports_name_only",
+    "three_or_more_org_numbers",
+    "branch_site",
+    "housing_coop_marker",
+    "managed_entity",
+)
+
+
+def _search_candidate_diagnostic(
+    profile: dict,
+    query: str,
+    candidate: dict,
+    *,
+    fetch_status: str = "not_fetched",
+    website: dict | None = None,
+    g4: dict | None = None,
+    published: bool = False,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Return replay/audit-safe search diagnostics without page secrets or keys."""
+    website = website or {}
+    g4 = g4 or {}
+    value = website.get("value") or {}
+    identity = value.get("identity_assessment") or {}
+    base_signals = g4.get("signals") or {}
+    g4_signals = g4.get("g4_signals") or {}
+    vetoes = {
+        key: bool(g4_signals.get(key) if key in g4_signals else base_signals.get(key))
+        for key in _SEARCH_DIAGNOSTIC_VETO_KEYS
+        if key in g4_signals or key in base_signals
+    }
+    reasons = [str(item) for item in (g4.get("reasons") or candidate.get("reasons") or []) if item]
+    if reason:
+        reasons.insert(0, reason)
+    final_url = str(value.get("final_url") or website.get("source_url") or candidate.get("matched_url") or candidate.get("url") or "")
+    domain = str(candidate.get("registered_domain") or registered_domain(final_url) or "")
+    return {
+        "organisation_number": str(profile.get("organisation_number") or ""),
+        "query": query,
+        "candidate_url": str(candidate.get("matched_url") or candidate.get("url") or final_url),
+        "registered_domain": domain,
+        "rank": candidate.get("rank"),
+        "search_score": float(candidate.get("score") or 0.0),
+        "fetch_status": fetch_status,
+        "verified": fetch_status == "available",
+        "identity_score": float(identity.get("score")) if identity.get("score") is not None else None,
+        "g4_signals": {
+            "name_tokens": g4_signals.get("legal_name_all_tokens"),
+            "registered_postcode": g4_signals.get("registered_postcode"),
+            "street_address": g4_signals.get("registered_street_and_postcode"),
+            "org_number_evidence": bool(
+                g4_signals.get("exact_org_number")
+                or base_signals.get("legal_org_number_match")
+                or base_signals.get("structured_organisation_number_match")
+            ),
+            "vetoes": vetoes,
+        },
+        "rule_applied": g4.get("rule"),
+        "published": bool(published),
+        "reason": reasons[0] if reasons else ("published" if published else "not assessed"),
+        "reasons": reasons,
+    }
+
+
 def run_optional_search_for_profile(
     profile: dict,
     *,
@@ -562,6 +662,7 @@ def run_optional_search_for_profile(
     timeout: float = 15.0,
     request_policy: HostRequestPolicy | None = None,
     deadline: float | None = None,
+    search_cache_row: dict | None = None,
 ) -> tuple[dict | None, dict]:
     """Search only for a missing site and pass no more than three URLs through the gates."""
     name = str(profile.get("name") or "").strip()
@@ -570,12 +671,56 @@ def run_optional_search_for_profile(
     suffixes = {"AS", "ASA", "ANS", "DA", "ENK", "KS", "NUF", "SA"}
     name_without_suffix = " ".join(item for item in name.split() if item.upper() not in suffixes).strip()
     queries = [f'"{name}" {org}'.strip(), f'"{name_without_suffix}" {municipality}'.strip()]
-    operation: dict[str, Any] = {"requests": 0, "search_queries": 0, "provider_attempts": 0, "candidates": 0, "verified": 0, "published": 0, "bytes": 0, "latencies_ms": [], "third_party_cost_usd": 0.0, "queries": []}
+    operation: dict[str, Any] = {
+        "requests": 0,
+        "search_queries": 0,
+        "provider_attempts": 0,
+        "candidates": 0,
+        "verified": 0,
+        "published": 0,
+        "bytes": 0,
+        "latencies_ms": [],
+        "third_party_cost_usd": 0.0,
+        "queries": [],
+        "candidate_diagnostics": [],
+        "cache_replays": 0,
+    }
     crawled = 0
+    cached_queries = {
+        str(item.get("query")): item.get("results") or []
+        for item in (search_cache_row or {}).get("queries") or []
+        if isinstance(item, dict) and item.get("query")
+    }
+    published_result: dict | None = None
     for query_index, query in enumerate(queries):
         if not query or deadline is not None and time.monotonic() >= deadline:
             break
-        results, search_operation = pool.search(query, timeout=timeout, count=3)
+        if query in cached_queries:
+            results = cached_queries[query]
+            search_operation = {
+                "search_queries": 0,
+                "provider_attempts": 0,
+                "bytes": 0,
+                "latency_ms": 0,
+                "cost_estimate_usd": 0.0,
+                "provider": "cache",
+                "cache_replay": True,
+            }
+            operation["cache_replays"] += 1
+        else:
+            remaining = None if deadline is None else max(0.1, deadline - time.monotonic())
+            if remaining is not None and remaining <= 0:
+                break
+            results, search_operation = pool.search(query, timeout=min(timeout, remaining) if remaining is not None else timeout, count=3)
+        if search_operation.get("error") and not search_operation.get("cache_replay"):
+            # Keep provider/budget failures in the per-company report without
+            # ever serialising adapter exceptions or credentials.  A later
+            # query may still recover, so the terminal error is assigned only
+            # after both nominations have been attempted below.
+            operation.setdefault("provider_errors", []).append({
+                "query": query,
+                "error": str(search_operation.get("error")),
+            })
         operation["requests"] += int(search_operation.get("provider_attempts") or 0)
         operation["search_queries"] += int(search_operation.get("search_queries") or 0)
         operation["provider_attempts"] += int(search_operation.get("provider_attempts") or 0)
@@ -583,20 +728,54 @@ def run_optional_search_for_profile(
         if search_operation.get("latency_ms"):
             operation["latencies_ms"].append(int(search_operation["latency_ms"]))
         operation["third_party_cost_usd"] += float(search_operation.get("cost_estimate_usd") or 0.0)
-        operation["queries"].append({"query": query, "query_index": query_index, "provider": search_operation.get("provider"), "error": search_operation.get("error")})
+        safe_results = [
+            {
+                "url": str(item.get("url") or ""),
+                "title": str(item.get("title") or ""),
+                "snippet": str(item.get("snippet") or ""),
+                "position": item.get("position") or item.get("rank"),
+                "provider": str(item.get("provider") or search_operation.get("provider") or ""),
+                "query": query,
+            }
+            for item in results
+            if isinstance(item, dict) and item.get("url")
+        ]
+        operation["queries"].append({"query": query, "query_index": query_index, "provider": search_operation.get("provider"), "error": search_operation.get("error"), "cache_replay": bool(search_operation.get("cache_replay")), "results": safe_results})
         chosen = choose_search_candidates(profile, results, limit=max(0, 3 - crawled))
         accepted = chosen.get("selected") or []
         operation["candidates"] += len(accepted)
+        selected_keys = {(str(item.get("matched_url") or item.get("url") or ""), str(item.get("registered_domain") or "")) for item in accepted}
+        for candidate in chosen.get("candidates") or []:
+            key = (str(candidate.get("matched_url") or candidate.get("url") or ""), str(candidate.get("registered_domain") or ""))
+            if key not in selected_keys:
+                operation["candidate_diagnostics"].append(
+                    _search_candidate_diagnostic(profile, query, candidate, reason=(candidate.get("reasons") or ["not selected for crawl"])[0])
+                )
         for candidate in accepted:
             if crawled >= 3:
+                operation["candidate_diagnostics"].append(_search_candidate_diagnostic(profile, query, candidate, reason="candidate fetch cap reached"))
                 break
             crawled += 1
             url = str(candidate.get("crawl_url") or candidate.get("matched_url") or candidate.get("url") or "")
             if not url:
+                operation["candidate_diagnostics"].append(_search_candidate_diagnostic(profile, query, candidate, reason="candidate URL missing"))
                 continue
             if deadline is not None and time.monotonic() >= deadline:
+                operation["candidate_diagnostics"].append(_search_candidate_diagnostic(profile, query, candidate, reason="search wall cap exhausted"))
                 break
-            evidence_record, metrics = fetch_website(url, timeout=timeout, request_policy=request_policy, max_secondary_pages=2)
+            remaining = None if deadline is None else max(0.1, deadline - time.monotonic())
+            fetch_timeout = min(timeout, remaining) if remaining is not None else timeout
+            evidence_record, metrics = fetch_website(
+                url,
+                timeout=fetch_timeout,
+                request_policy=request_policy,
+                # Search candidates are nominations.  The live homepage is
+                # sufficient for the identity gate and keeps each bounded
+                # search fetch inside the phase wall cap; discovery owns the
+                # richer same-domain crawl.
+                max_secondary_pages=0,
+                max_total_seconds=min(8.0, remaining) if remaining is not None else 8.0,
+            )
             operation["requests"] += int(metrics.get("requests") or 0)
             operation["bytes"] += int(metrics.get("bytes") or 0)
             operation["latencies_ms"].extend(metrics.get("latencies_ms") or [])
@@ -604,12 +783,114 @@ def run_optional_search_for_profile(
             if gated.get("status") == "available":
                 operation["verified"] += 1
             g4 = assess_g4_ownership(profile, gated, candidate_source="search_fill")
+            diagnostic = _search_candidate_diagnostic(profile, query, candidate, fetch_status=str(gated.get("status") or "unknown"), website=gated, g4=g4, published=bool(g4.get("publishable")))
+            operation["candidate_diagnostics"].append(diagnostic)
             if g4.get("publishable"):
                 operation["published"] += 1
-                return {"evidence": gated, "identity_gate": (gated.get("value") or {}).get("identity_assessment"), "first_party_gate": g4}, operation
+                published_result = {"evidence": gated, "identity_gate": (gated.get("value") or {}).get("identity_assessment"), "first_party_gate": g4}
+                for remaining_candidate in accepted[accepted.index(candidate) + 1 :]:
+                    operation["candidate_diagnostics"].append(_search_candidate_diagnostic(profile, query, remaining_candidate, reason="search stopped after publication"))
+                break
+        if published_result is not None:
+            break
         if operation["published"] or query_index == 1:
             break
-    return None, operation
+    operation["cache_row"] = {"organisation_number": org, "queries": operation["queries"], "candidate_diagnostics": operation["candidate_diagnostics"]}
+    if published_result is None and operation.get("provider_errors"):
+        operation["error"] = str(operation["provider_errors"][-1]["error"])
+    return published_result, operation
+
+
+def run_optional_search_batch(
+    profiles: list[dict],
+    *,
+    pool: OptionalSearchPool,
+    workers: int = 6,
+    timeout: float = 15.0,
+    request_policy: HostRequestPolicy | None = None,
+    deadline: float | None = None,
+    search_cache_rows: Mapping[str, dict] | None = None,
+) -> list[tuple[str, dict | None, dict]]:
+    """Run independent search fills concurrently and return them in input order.
+
+    Search workers never mutate the shared profiles.  The caller applies the
+    returned website evidence in this stable order, so completion timing cannot
+    alter the primary envelope or the diagnostics ordering.
+    """
+    if not profiles:
+        return []
+    worker_count = max(1, int(workers))
+    # If less than two request windows remain, keep one worker.  A provider
+    # adapter that does not honor the timeout must not multiply a nearly
+    # exhausted wall cap with several in-flight calls; subsequent profiles
+    # will observe the deadline and fail open without another provider call.
+    if deadline is not None and max(0.0, deadline - time.monotonic()) < 0.5:
+        worker_count = 1
+    cache_rows = search_cache_rows or {}
+
+    def work(profile: dict) -> tuple[str, dict | None, dict]:
+        org = str(profile.get("organisation_number") or "")
+        if deadline is not None and time.monotonic() >= deadline:
+            return org, None, {
+                "organisation_number": org,
+                "error": "search_wall_cap_exhausted",
+                "requests": 0,
+                "search_queries": 0,
+                "provider_attempts": 0,
+                "candidates": 0,
+                "verified": 0,
+                "published": 0,
+                "candidate_diagnostics": [],
+            }
+        try:
+            result, operation = run_optional_search_for_profile(
+                profile,
+                pool=pool,
+                timeout=timeout,
+                request_policy=request_policy,
+                deadline=deadline,
+                search_cache_row=cache_rows.get(org),
+            )
+            operation.setdefault("organisation_number", org)
+            return org, result, operation
+        except Exception as exc:  # noqa: BLE001 - optional search must fail open
+            return org, None, {
+                "organisation_number": org,
+                "error": type(exc).__name__,
+                "requests": 0,
+                "search_queries": 0,
+                "provider_attempts": 0,
+                "candidates": 0,
+                "verified": 0,
+                "published": 0,
+                "candidate_diagnostics": [],
+            }
+
+    results: dict[int, tuple[str, dict | None, dict]] = {}
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        futures = {executor.submit(work, profile): index for index, profile in enumerate(profiles)}
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                results[index] = future.result()
+            except Exception as exc:  # pragma: no cover - defensive future boundary
+                org = str(profiles[index].get("organisation_number") or "")
+                results[index] = (
+                    org,
+                    None,
+                    {
+                        "organisation_number": org,
+                        "error": type(exc).__name__,
+                        "requests": 0,
+                        "search_queries": 0,
+                        "provider_attempts": 0,
+                        "candidates": 0,
+                        "verified": 0,
+                        "published": 0,
+                        "candidate_diagnostics": [],
+                    },
+                )
+    return [results[index] for index in range(len(profiles))]
 
 
 def write_jsonl(path: Path, rows: list[dict]) -> None:
@@ -1749,8 +2030,18 @@ def main() -> None:
     search_stats: Counter[str] = Counter()
     search_pool = OptionalSearchPool.from_environment(max_queries=max(0, args.search_budget)) if args.search_budget > 0 else OptionalSearchPool([], max_queries=0)
     legacy_serper_configured = any(member.provider == "serper" for member in search_pool.members)
-    search_wall_cap = 0.10 * float(args.run_budget_seconds or 1500.0)
-    search_deadline = min(time.monotonic() + search_wall_cap, discovery_deadline) if discovery_deadline is not None else time.monotonic() + search_wall_cap
+    search_workers = resolve_search_workers()
+    search_wall_cap = resolve_search_wall_cap(args.run_budget_seconds, configured=bool(search_pool.members))
+    search_deadline = None
+    if search_wall_cap > 0:
+        search_deadline = min(time.monotonic() + search_wall_cap, discovery_deadline) if discovery_deadline is not None else time.monotonic() + search_wall_cap
+    # A cache is deliberately read and written only when a provider is configured.
+    # This keeps keyless runs byte-for-byte and side-effect free with respect to
+    # optional search, while making a keyed run replayable without paid queries.
+    search_cache_path = Path(args.search_cache)
+    search_replay_enabled = str(os.environ.get("SIGNALPOST_SEARCH_REPLAY", "0")).strip() == "1"
+    search_cache_rows = _read_search_fill_cache(search_cache_path) if search_pool.members and args.search_fill and search_replay_enabled else {}
+    search_cache_persisted = False
 
     def _search_size_key(profile: dict[str, Any]) -> tuple[float, float, int, str]:
         employees = profile.get("employees")
@@ -1778,41 +2069,72 @@ def main() -> None:
             or (evidence_state.get("website") or {}).get("status") == "available"
         )
 
-    # Search is sequential and candidate-only.  No keys means no provider calls
-    # and no profile mutation, while still reporting the eligible rows skipped.
+    # Candidate-only search is bounded and parallel.  Workers never mutate the
+    # shared profiles; results are applied below in the stable sorted order.
     if args.search_fill and args.search_budget > 0:
         if not search_pool.members:
             search_stats["skipped_no_key"] = sum(1 for profile in state.values() if _search_needs_fill(profile))
         elif not stop_requested and abort_state["exception"] is None:
             search_profiles = sorted(state.values(), key=_search_size_key, reverse=True)
-            for profile in search_profiles:
-                if time.monotonic() >= search_deadline or search_pool.queries >= search_pool.max_queries:
-                    search_stats["budget_exhausted"] += 1
-                    break
-                if not _search_needs_fill(profile):
-                    search_stats["skipped_published"] += 1
-                    continue
-                result, search_operation = run_optional_search_for_profile(profile, pool=search_pool, timeout=min(args.cache_timeout, 15.0), request_policy=request_policy, deadline=search_deadline)
-                search_stats["companies"] += 1
+            eligible_profiles = [profile for profile in search_profiles if _search_needs_fill(profile)]
+            search_stats["skipped_published"] = len(search_profiles) - len(eligible_profiles)
+            if budget_phase() in {"soft", "hard"} or (discovery_deadline is not None and time.monotonic() >= discovery_deadline):
+                # Search is the first optional phase to yield when the global
+                # budget is under pressure.  Preserve the legacy counter name
+                # as well as the explicit reason for the report.
+                search_stats["skipped_budget_pressure"] = len(eligible_profiles)
+                search_stats["budget_exhausted"] = len(eligible_profiles)
+                eligible_profiles = []
+            elif search_deadline is None or time.monotonic() >= search_deadline or search_pool.queries >= search_pool.max_queries:
+                search_stats["search_wall_cap_exhausted"] = len(eligible_profiles)
+                search_stats["budget_exhausted"] = len(eligible_profiles)
+                eligible_profiles = []
+            eligible_by_org = {str(profile.get("organisation_number") or ""): profile for profile in eligible_profiles}
+            batch_results = run_optional_search_batch(
+                eligible_profiles,
+                pool=search_pool,
+                workers=search_workers,
+                timeout=min(args.cache_timeout, 15.0),
+                request_policy=request_policy,
+                deadline=search_deadline,
+                search_cache_rows=search_cache_rows,
+            )
+            search_stats["companies"] = len(batch_results)
+            diagnostics: list[dict[str, Any]] = []
+            for org, result, search_operation in batch_results:
                 search_stats["queries"] += int(search_operation.get("search_queries") or 0)
                 search_stats["provider_attempts"] += int(search_operation.get("provider_attempts") or 0)
                 search_stats["candidates"] += int(search_operation.get("candidates") or 0)
                 search_stats["verified"] += int(search_operation.get("verified") or 0)
                 search_stats["published"] += int(search_operation.get("published") or 0)
+                search_stats["cache_replays"] += int(search_operation.get("cache_replays") or 0)
                 operations["requests"] += int(search_operation.get("requests") or 0)
                 operations["bytes"] += int(search_operation.get("bytes") or 0)
                 operations["latencies_ms"].extend(search_operation.get("latencies_ms") or [])
                 operations["third_party_cost_usd"] += float(search_operation.get("third_party_cost_usd") or 0.0)
+                diagnostics.extend(search_operation.get("candidate_diagnostics") or [])
+                cache_row = search_operation.get("cache_row")
+                if isinstance(cache_row, dict) and org:
+                    search_cache_rows[org] = cache_row
                 if result:
                     # Search is an additive G4 route.  Publish through the same website
                     # contract as the existing G4 discovery path; failures above never
                     # touched the terminal website evidence.
-                    profile.setdefault("evidence", {})["website"] = result["evidence"]
-                    profile.setdefault("claims", {})["official_website"] = result["evidence"].get("value") or {}
+                    profile = eligible_by_org.get(org)
+                    if profile is not None:
+                        profile.setdefault("evidence", {})["website"] = result["evidence"]
+                        profile.setdefault("claims", {})["official_website"] = result["evidence"].get("value") or {}
                 elif search_operation.get("error"):
                     search_stats["errors"] += 1
+                    if search_operation.get("error") in {"search_wall_cap_exhausted", "query_budget_exhausted"}:
+                        search_stats["budget_exhausted"] += 1
+            search_stats["candidate_diagnostics"] = diagnostics
+            if search_cache_rows:
+                _write_search_fill_cache(search_cache_path, search_cache_rows)
+                search_cache_persisted = True
     search_stats["configured_members"] = len(search_pool.members)
     search_stats["legacy_serper_key_configured"] = int(legacy_serper_configured)
+    search_stats["workers"] = search_workers
     search_stats["pool"] = search_pool.report()
 
     completed_at = utc_now()
@@ -2059,8 +2381,8 @@ def main() -> None:
             "fallback_profiles": fallback_profiles,
         },
         "cache": {"path": args.cache, "build": cache_lookup.manifest if cache_lookup else None, "stats": dict(cache_stats), "material_changes": len(material_cache_changes), "source_retrieval_times": sorted({key for item in (cache_lookup.records.values() if cache_lookup else []) for key in (item.get("source_retrieval_times") or {})})},
-        "search": {"enabled": bool(args.search_fill), "max_queries": max(0, args.search_budget), "wall_cap_seconds": round(search_wall_cap, 3), "configured_members": len(search_pool.members), "skipped_no_key": int(search_stats.get("skipped_no_key") or 0), "stats": dict(search_stats), "results_persisted": False, "default_off": not args.search_fill},
-        "search_fill": {"enabled": bool(args.search_fill), "budget": max(0, args.search_budget), "configured_members": len(search_pool.members), "skipped_no_key": int(search_stats.get("skipped_no_key") or 0), "stats": dict(search_stats), "cache_path": None, "default_off": not args.search_fill},
+        "search": {"enabled": bool(args.search_fill), "max_queries": max(0, args.search_budget), "wall_cap_seconds": round(search_wall_cap, 3), "configured_members": len(search_pool.members), "skipped_no_key": int(search_stats.get("skipped_no_key") or 0), "stats": dict(search_stats), "results_persisted": search_cache_persisted, "cache_path": str(search_cache_path) if search_cache_persisted else None, "replay_enabled": search_replay_enabled, "default_off": not args.search_fill},
+        "search_fill": {"enabled": bool(args.search_fill), "budget": max(0, args.search_budget), "configured_members": len(search_pool.members), "skipped_no_key": int(search_stats.get("skipped_no_key") or 0), "stats": dict(search_stats), "cache_path": str(search_cache_path) if search_cache_persisted else None, "replay_enabled": search_replay_enabled, "default_off": not args.search_fill},
         "discovery": operations["discovery"],
         "registry_live_failures": [
             {"organisation_number": profile.get("organisation_number"), "status": (profile.get("evidence", {}).get("registry_live") or {}).get("status"), "note": (profile.get("evidence", {}).get("registry_live") or {}).get("note")}
