@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import os
 import unicodedata
 import urllib.parse
 from typing import Any
@@ -253,15 +254,40 @@ def apply_website_identity_gate(profile: dict[str, Any], website: dict[str, Any]
         registered = host.removeprefix("www.")
     domain_label = registered.rsplit(".", 2)[0] if registered.count(".") >= 2 else registered.split(".", 1)[0]
     social_assessments = [assess_social_identity(profile, link, domain_label=domain_label) for link in original]
+    social_v2 = str(os.environ.get("SIGNALPOST_SOCIAL_V2", "1")).strip() != "0"
+    homepage_context = {
+        str(item.get("url") or "").casefold()
+        for item in value.get("social_link_context") or []
+        if isinstance(item, dict)
+        and str(item.get("location") or "").casefold() in {"header", "footer"}
+    }
     passing_by_platform: dict[str, set[str]] = {}
     for item in social_assessments:
         if item.get("publishable"):
             passing_by_platform.setdefault(str(item.get("platform") or "unknown"), set()).add(str(item.get("url") or ""))
-    capped_platforms = {platform for platform, urls in passing_by_platform.items() if len(urls) > 2}
-    for item in social_assessments:
-        if item.get("publishable") and str(item.get("platform") or "unknown") in capped_platforms:
-            item["publishable"] = False
-            item["reason"] = "platform_cap_exceeded"
+    if social_v2:
+        for item in social_assessments:
+            if not item.get("publishable"):
+                if str(item.get("url") or "").casefold() in homepage_context:
+                    item["publishable"] = True
+                    item["reason"] = "link appears in verified homepage header or footer"
+                else:
+                    item["reason"] = item.get("reason") or "social link lacks verified identity or homepage chrome provenance"
+        accepted_by_platform: dict[str, int] = {}
+        for item in social_assessments:
+            if not item.get("publishable"):
+                continue
+            platform = str(item.get("platform") or "unknown")
+            accepted_by_platform[platform] = accepted_by_platform.get(platform, 0) + 1
+            if accepted_by_platform[platform] > 2:
+                item["publishable"] = False
+                item["reason"] = "platform_cap_exceeded"
+    else:
+        capped_platforms = {platform for platform, urls in passing_by_platform.items() if len(urls) > 2}
+        for item in social_assessments:
+            if item.get("publishable") and str(item.get("platform") or "unknown") in capped_platforms:
+                item["publishable"] = False
+                item["reason"] = "platform_cap_exceeded"
     value["social_link_assessments"] = social_assessments
     value["social_links"] = [
         {"platform": item["platform"], "url": item["url"]}

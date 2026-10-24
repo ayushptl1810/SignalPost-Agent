@@ -5,7 +5,8 @@ import time
 from typing import Any, Callable
 
 from ..core.evidence import evidence
-from ..core.http import FetchResult, fetch_json
+from ..core.evidence_archive import quote_from_json
+from ..core.http import FetchResult, fetch_json, fetch_result_text
 
 ACCOUNTING_OBLIGATION_SOURCE = "https://www.brreg.no/en/submission-of-annual-accounts/reporting-obligations-to-the-register-of-company-accounts/who-has-an-accounting-obligation/"
 ACCOUNTING_RULESET_VERSION = "brreg_accounting_obligation_rules_2024-08-09_v1"
@@ -176,10 +177,13 @@ def normalize_entity(body: Any) -> dict[str, Any]:
 def _classified(field: str, source_type: str, result: FetchResult, value: Any = None) -> dict[str, Any]:
     if result.status == 200:
         record = evidence(field, "available", source_type, result.url, value=result.body if value is None else value, content_sha256=result.content_sha256, retrieved_at=result.retrieved_at, effective_at=result.effective_at)
-        if result.raw_body:
-            # Keep a fragment from the exact response whose hash is published.  This
-            # prevents normalized/sorted JSON from becoming a non-verbatim span.
-            record["claim_span"] = result.raw_body[:1000]
+        raw_body = fetch_result_text(result)
+        if raw_body:
+            # Keep a scalar fragment from the exact response whose hash is published.
+            # A normalized/sorted JSON prefix is not a supporting quote.
+            record["quote"] = quote_from_json(result.body, raw_body)
+            if record["quote"]:
+                record["claim_span"] = record["quote"]["exact"]
         return record
     if result.status in {404, 410}:
         return evidence(field, "not_found", source_type, result.url, note=result.error, content_sha256=result.content_sha256, retrieved_at=result.retrieved_at, effective_at=result.effective_at)

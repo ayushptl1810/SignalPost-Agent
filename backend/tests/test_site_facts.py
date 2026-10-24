@@ -314,7 +314,31 @@ class SiteFactsTests(unittest.TestCase):
         feed = "<rss><channel><item><title>Builderr example</title><pubDate>2025-09-22T20:00:00+02:00</pubDate><link>https://example.no/news/example</link></item></channel></rss>"
         item = parse_activity_feed(feed, "https://example.no/feed.xml")[0]
         self.assertEqual(item["published_at"], "2025-09-22T20:00:00+02:00")
-        self.assertEqual(item["source_url"], "https://example.no/feed.xml")
+        self.assertEqual(item["source_url"], "https://example.no/news/example")
+
+    def test_feed_item_proof_uses_item_link_title_and_date(self) -> None:
+        feed = """<rss><channel>
+          <item><title>Fixture release</title><pubDate>Tue, 22 Sep 2026 10:00:00 +0200</pubDate>
+            <link>https://example.no/news/release</link>
+            <description><![CDATA[Customers joined us. The post Fixture release appeared first on Example.no .]]></description>
+          </item>
+          <item><title>Second release</title><pubDate>2026-09-20</pubDate>
+            <link>https://example.no/news/second</link><description>Another update.</description>
+          </item>
+        </channel></rss>"""
+
+        items = parse_activity_feed(feed, "https://example.no/feed.xml")
+
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["source_url"], "https://example.no/news/release")
+        self.assertIsInstance(items[0]["effective_at"], str)
+        self.assertIn("Fixture release", items[0]["quote"]["exact"])
+        self.assertIn("Tue, 22 Sep 2026 10:00:00 +0200", items[0]["quote"]["exact"])
+        self.assertIn(items[0]["quote"]["exact"], feed)
+        self.assertNotIn("appeared first on", items[0]["claim_span"])
+        self.assertNotIn("appeared first on", items[0]["quote"]["exact"])
+        self.assertEqual(items[1]["source_url"], "https://example.no/news/second")
+        self.assertEqual(items[1]["effective_at"], "2026-09-20")
 
     def test_article_pages_are_verified_against_listing_title_and_date(self) -> None:
         root = "https://example.no/"
@@ -440,7 +464,7 @@ class SiteFactsTests(unittest.TestCase):
         sitemap = "<urlset><url><loc>https://example.no/blog/a</loc><lastmod>2025-09-22T20:00:00+02:00</lastmod></url></urlset>"
         self.assertEqual(parse_activity_feed(rss, "https://example.no/feed.xml")[0]["published_at"], "2025-09-22T20:00:00+02:00")
         self.assertEqual(parse_activity_feed(atom, "https://example.no/atom.xml")[0]["published_at"], "2025-09-22T18:00:00+00:00")
-        self.assertEqual(parse_sitemap_activity(sitemap, "https://example.no/sitemap.xml")[0]["published_at"], "2025-09-22T20:00:00+02:00")
+        self.assertEqual(parse_sitemap_activity(sitemap, "https://example.no/sitemap.xml"), [])
 
     def test_future_published_at_is_rejected_by_the_envelope_validator(self) -> None:
         profile = profile_with_html("<html><body><h1>Example</h1></body></html>")
@@ -449,6 +473,7 @@ class SiteFactsTests(unittest.TestCase):
         envelope = terminal_envelope(profile, run_id="future", modules=["website"], started_at="2026-10-01T12:00:00Z", completed_at="2026-10-01T12:00:00Z")
         activity = next(claim for claim in envelope["claims"] if claim["field"] == "public_activity")
         activity["availability"] = "available"
+        activity["evidence_ids"] = [envelope["evidence"][0]["id"]]
         activity["value"] = {"items": [{"date": "2026-09-30", "published_at": "2026-10-01T13:00:00+00:00", "title": "future", "url": "https://example.no/news/future"}]}
         result = validate_envelopes([envelope], 1)
         self.assertFalse(result["passed"])
@@ -469,7 +494,7 @@ class SiteFactsTests(unittest.TestCase):
         rss = "<rss><channel><item><title>News</title><pubDate>12. mars 2026</pubDate><link>https://example.no/news/a</link></item></channel></rss>"
         sitemap = "<urlset><url><loc>https://example.no/blog/a</loc><lastmod>2026-03-12</lastmod></url><url><loc>https://other.no/blog/b</loc><lastmod>2026-03-13</lastmod></url></urlset>"
         self.assertEqual(parse_activity_feed(rss, "https://example.no/feed.xml")[0]["date"], "2026-03-12")
-        self.assertEqual(len(parse_sitemap_activity(sitemap, "https://example.no/sitemap.xml")), 1)
+        self.assertEqual(parse_sitemap_activity(sitemap, "https://example.no/sitemap.xml"), [])
 
     def test_careers_jsonld_no_open_roles_and_aggregator_rejection(self) -> None:
         jobs_html = """

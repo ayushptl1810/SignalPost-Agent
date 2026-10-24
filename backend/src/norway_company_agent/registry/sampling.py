@@ -141,10 +141,103 @@ def deterministic_financial_filer_sample(
     return selected, metadata
 
 
-def iter_bulk(path: str | Path) -> Iterable[dict[str, Any]]:
+class _OffsetCsvLineSource:
+    """Feed csv.DictReader physical lines while retaining one record at a time."""
+
+    def __init__(self, handle: Any) -> None:
+        self._handle = handle
+        self._offset = 0
+        self._record_start: int | None = None
+        self._record_end: int | None = None
+        self._record_parts: list[bytes] = []
+        self._first_line = True
+
+    def __iter__(self) -> _OffsetCsvLineSource:
+        return self
+
+    def __next__(self) -> str:
+        raw = self._handle.readline()
+        if not raw:
+            raise StopIteration
+        if self._record_start is None:
+            self._record_start = self._offset
+            self._record_parts = []
+        self._offset += len(raw)
+        self._record_end = self._offset
+        self._record_parts.append(raw)
+        encoding = "utf-8-sig" if self._first_line else "utf-8"
+        self._first_line = False
+        return raw.decode(encoding, errors="replace")
+
+    @property
+    def record_span(self) -> tuple[int, int]:
+        if self._record_start is None or self._record_end is None:
+            raise RuntimeError("CSV record span requested before reading a record")
+        return self._record_start, self._record_end
+
+    def record_bytes(self) -> bytes:
+        # The parts are only the current CSV record, including all physical
+        # lines of a quoted multiline field.  Joining happens only after the
+        # parsed organisation number proves that this row was requested.
+        return b"".join(self._record_parts)
+
+    def finish_record(self) -> None:
+        self._record_start = None
+        self._record_end = None
+        self._record_parts.clear()
+
+
+def file_sha256(path: str | Path) -> str:
+    """Hash a snapshot incrementally without retaining its payload."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def iter_bulk(
+    path: str | Path,
+    *,
+    include_source_bytes: bool = False,
+    requested_organisation_numbers: Iterable[str] | None = None,
+) -> Iterable[dict[str, Any]]:
     snapshot_path = Path(path)
     with snapshot_path.open("rb") as raw:
         compressed = raw.read(2) == b"\x1f\x8b"
+    requested = (
+        {str(item) for item in requested_organisation_numbers}
+        if requested_organisation_numbers is not None
+        else None
+    )
+    if include_source_bytes:
+        opener = gzip.open if compressed else Path.open
+        with opener(snapshot_path, "rb") as sample_handle:
+            sample = sample_handle.read(8192).decode("utf-8-sig", errors="replace")
+        dialect = csv.Sniffer().sniff(sample, delimiters=";,\t")
+        with opener(snapshot_path, "rb") as handle:
+            source = _OffsetCsvLineSource(handle)
+            reader = csv.DictReader(source, dialect=dialect)
+            reader.fieldnames  # consume the header and its byte span
+            source.finish_record()
+            for row in reader:
+                try:
+                    record = normalize_row(row)
+                    organisation_number = record["organisation_number"]
+                    if (
+                        len(organisation_number) == 9
+                        and (requested is None or organisation_number in requested)
+                    ):
+                        # Use the decompressed CSV bytes, not a re-encoded
+                        # representation, so plain and gzip receipts match
+                        # the exact row bytes that were parsed.
+                        record["_source_row_bytes"] = source.record_bytes()
+                    if len(organisation_number) == 9:
+                        yield record
+                finally:
+                    source.finish_record()
+        return
+
     opener = gzip.open if compressed else Path.open
     open_kwargs = {"encoding": "utf-8-sig", "newline": ""}
     if compressed:

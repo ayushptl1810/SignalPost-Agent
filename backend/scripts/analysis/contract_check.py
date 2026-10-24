@@ -102,6 +102,11 @@ def check_contract(rows: list[dict[str, Any]], expected_count: int) -> dict[str,
             availability = claim.get("availability")
             if availability not in ALLOWED_AVAILABILITY:
                 _add_violation(violations, organisation_number=organisation_number, field=field, kind="unknown_availability", availability=availability)
+            if availability not in {"available", "ambiguous"}:
+                if claim.get("value") is not None:
+                    _add_violation(violations, organisation_number=organisation_number, field=field, kind="non_available_value_not_null")
+                if claim.get("evidence_ids"):
+                    _add_violation(violations, organisation_number=organisation_number, field=field, kind="non_available_evidence_refs")
             if availability != "available":
                 continue
             refs = claim.get("evidence_ids")

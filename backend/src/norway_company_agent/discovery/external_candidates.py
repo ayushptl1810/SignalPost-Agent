@@ -6,9 +6,13 @@ domain-uniqueness decisions.
 """
 from __future__ import annotations
 
+import csv
 import gzip
+import hashlib
 from html.parser import HTMLParser
+import io
 import json
+import os
 import re
 import time
 import unicodedata
@@ -19,7 +23,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..core.orgnumber import digits_only, is_valid_org_number
-from ..web.website import SAFE_OPENER, normalize_homepage, registered_domain
+from ..core.evidence_archive import quote_for
+from ..web.website import SAFE_OPENER, normalize_homepage, normalize_social_url, registered_domain
 
 WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"
 WIKIDATA_TIMEOUT_SECONDS = 20.0
@@ -27,6 +32,9 @@ WIKIDATA_WALL_CAP_SECONDS = 30.0
 WIKIDATA_CHUNK_SIZE = 200
 USER_AGENT = "SignalPost-Agent/1.0 (public company research; contact via Builderr)"
 CANDIDATE_SEED_ENV = "SIGNALPOST_CANDIDATE_SEEDS"
+WIKIDATA_CACHE_ENV = "SIGNALPOST_WIKIDATA_CACHE"
+WIKIDATA_CACHE_PATH = Path("data/wikidata-no-websites.tsv")
+WIKIDATA_CACHE_SOURCE = "wikidata_cache"
 
 
 def _response_body(response: Any) -> bytes:
@@ -116,6 +124,109 @@ def fetch_wikidata_candidates(
     stats["candidates"] = sum(len(items) for items in result.values())
     stats["elapsed_seconds"] = round(time.monotonic() - started, 3)
     return result, stats
+
+
+def _wikidata_cache_social_urls(row: dict[str, str]) -> list[dict[str, str]]:
+    links: list[dict[str, str]] = []
+    property_platforms = (("p2013_url", "facebook"), ("p2003_url", "instagram"), ("p2002_url", "x"), ("p4264_url", "linkedin"))
+    for field, expected_platform in property_platforms:
+        for raw_url in str(row.get(field) or "").split("|"):
+            normalized = normalize_social_url(raw_url.strip()) if raw_url.strip() else None
+            if not normalized or normalized.get("platform") != expected_platform:
+                continue
+            if any(item.get("url") == normalized.get("url") for item in links):
+                continue
+            links.append({"platform": expected_platform, "url": str(normalized["url"])})
+    return links
+
+
+def load_wikidata_cache(
+    path: str | Path | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    """Load the declared Wikidata TSV as an org-number keyed nomination source.
+
+    Cache rows never bypass the shared discovery gates.  The cache bytes are
+    retained as the checkable source body for any social URL that is promoted;
+    the company website is still fetched and identity-proven first.
+    """
+    location = Path(path or os.environ.get("SIGNALPOST_WIKIDATA_CACHE_PATH", str(WIKIDATA_CACHE_PATH)))
+    stats: dict[str, Any] = {
+        "enabled": str(os.environ.get(WIKIDATA_CACHE_ENV, "1")).strip() != "0",
+        "path": str(location),
+        "organisations": 0,
+        "candidates": 0,
+        "social_links": 0,
+        "rejected": 0,
+        "error": None,
+        "content_sha256": None,
+    }
+    if not stats["enabled"]:
+        stats["error"] = "disabled"
+        return {}, stats
+    try:
+        raw = location.read_bytes()
+        text = raw.decode("utf-8")
+        content_hash = hashlib.sha256(raw).hexdigest()
+        stats["content_sha256"] = content_hash
+        reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+        if not reader.fieldnames or "organisation_number" not in reader.fieldnames or "p856_url" not in reader.fieldnames:
+            stats["error"] = "invalid_header"
+            return {}, stats
+    except Exception as exc:  # noqa: BLE001 - optional cache fails open
+        stats["error"] = type(exc).__name__
+        return {}, stats
+
+    loaded: dict[str, list[dict[str, Any]]] = {}
+    lines = text.splitlines()
+    for row in reader:
+        org = digits_only(row.get("organisation_number"))
+        if not is_valid_org_number(org):
+            stats["rejected"] += 1
+            continue
+        quote_exact = str(row.get("source_quote") or "").strip()
+        row_line = next((line for line in lines if line.startswith(org + "\t")), "")
+        quote = quote_for(quote_exact or row_line, text, text_view="cache_tsv") or quote_for(row_line, text, text_view="cache_tsv")
+        if not quote:
+            stats["rejected"] += 1
+            continue
+        retrieved_at = str(row.get("retrieved_at") or "") or None
+        proof = {
+            "organisation_number": org,
+            "source_url": WIKIDATA_ENDPOINT,
+            "source_class": WIKIDATA_CACHE_SOURCE,
+            "retrieved_at": retrieved_at,
+            "content_sha256": content_hash,
+            "source_response_sha256": str(row.get("response_sha256") or "") or None,
+            "archive_path": str(location),
+            "quote": quote,
+            "hash_basis": "cache_tsv_bytes",
+        }
+        social_links = _wikidata_cache_social_urls(row)
+        for link in social_links:
+            link.update({"source": "wikidata", "wikidata_proof": proof})
+        website_values: list[dict[str, Any]] = []
+        seen_websites: set[str] = set()
+        for raw_url in str(row.get("p856_url") or "").split("|"):
+            normalized = normalize_homepage(raw_url.strip()) if raw_url.strip() else None
+            if not normalized or registered_domain(normalized) in seen_websites:
+                if raw_url.strip() and not normalized:
+                    stats["rejected"] += 1
+                continue
+            seen_websites.add(registered_domain(normalized))
+            website_values.append({
+                "url": normalized,
+                "source": "wikidata_p856_cache",
+                "wikidata_social_links": social_links,
+                "wikidata_proof": proof,
+            })
+        if website_values:
+            loaded.setdefault(org, []).extend(website_values)
+            stats["candidates"] += len(website_values)
+        if social_links:
+            stats["social_links"] += len(social_links)
+        if website_values or social_links:
+            stats["organisations"] += 1
+    return loaded, stats
 
 
 def load_candidate_seed_file(

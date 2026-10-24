@@ -911,7 +911,7 @@ class WebsiteTests(unittest.TestCase):
 
     def test_social_profiles_canonicalize_www_variants(self):
         self.assertEqual(normalize_social_url("https://www.facebook.com/Example/"), {"platform": "facebook", "url": "https://facebook.com/Example"})
-        self.assertEqual(normalize_social_url("https://linkedin.com/company/example/admin/feed/posts"), {"platform": "linkedin", "url": "https://linkedin.com/company/example"})
+        self.assertIsNone(normalize_social_url("https://linkedin.com/company/example/admin/feed/posts"))
         self.assertEqual(normalize_social_url("https://youtube.com/channel/abc/featured"), {"platform": "youtube", "url": "https://youtube.com/channel/abc"})
         self.assertIsNone(normalize_social_url("https://facebook.com/profile.php"))
         self.assertIsNone(normalize_social_url("https://[object Object]"))
@@ -1384,7 +1384,7 @@ class WebsiteIdentityTests(unittest.TestCase):
                 result = apply_website_identity_gate(profile, website)
                 self.assertEqual(result["website"]["value"]["social_links"], [])
 
-    def test_social_platform_cap_suppresses_all_matching_links(self):
+    def test_social_platform_cap_keeps_two_matching_links(self):
         profile = {"organisation_number": "923609016", "name": "Elopak AS", "evidence": {}}
         links = [
             {"platform": "linkedin", "url": "https://linkedin.com/company/elopak"},
@@ -1396,8 +1396,8 @@ class WebsiteIdentityTests(unittest.TestCase):
             "main_text_excerpt": "Elopak AS " * 30, "discovered_social_links": links,
         })
         result = apply_website_identity_gate(profile, website)
-        self.assertEqual(result["website"]["value"]["social_links"], [])
-        self.assertTrue(all(item["reason"] == "platform_cap_exceeded" for item in result["website"]["value"]["social_link_assessments"]))
+        self.assertEqual(len(result["website"]["value"]["social_links"]), 2)
+        self.assertEqual(result["website"]["value"]["social_link_assessments"][-1]["reason"], "platform_cap_exceeded")
 
     def test_existing_legal_name_social_match_is_unchanged(self):
         profile = {"organisation_number": "923609016", "name": "Norsk Fiskeeksport AS", "evidence": {}}

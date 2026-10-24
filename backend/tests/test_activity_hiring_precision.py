@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import sys
 import unittest
 from pathlib import Path
@@ -117,7 +118,7 @@ class HiringPrecisionTests(unittest.TestCase):
         self.assertEqual(hiring["value"]["signal"], "careers_page")
         self.assertTrue(hiring["value"]["no_open_roles"])
         self.assertEqual(hiring["source_url"], career_url)
-        self.assertEqual(hiring["content_sha256"], "c" * 64)
+        self.assertEqual(hiring["content_sha256"], hashlib.sha256(career_html.encode()).hexdigest())
         self.assertEqual(hiring["extraction_method"], "careers_page_fetch")
         self.assertIn("Join our team", hiring["value"]["career_claim_span"])
 
@@ -277,7 +278,7 @@ class HiringPrecisionTests(unittest.TestCase):
         </urlset>
         """
         sitemap_items = parse_sitemap_activity(sitemap, "https://example.no/sitemap.xml")
-        self.assertEqual([item["url"] for item in sitemap_items], ["https://example.no/nyheter/real"])
+        self.assertEqual(sitemap_items, [])
 
     def test_old_only_activity_is_not_available_and_nav_jobs_are_not_activity(self) -> None:
         profile = profile_for("<html><body><main><h1>Nyheter</h1></main></body></html>", "https://example.no/nyheter")

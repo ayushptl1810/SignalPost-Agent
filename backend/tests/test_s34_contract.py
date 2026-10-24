@@ -66,7 +66,7 @@ def test_available_official_website_is_a_url_and_preserves_full_details() -> Non
     assert claim["value_details"]["social_links"] == old_value["social_links"]
 
 
-def test_non_available_official_website_keeps_the_existing_small_value() -> None:
+def test_non_available_official_website_is_an_honest_empty() -> None:
     profile, _old_value = _profile(website_status="failed")
     contract = build_contract_sections(
         profile,
@@ -77,7 +77,9 @@ def test_non_available_official_website_keeps_the_existing_small_value() -> None
     claim = next(item for item in contract["claims"] if item["field"] == "official_website")
 
     assert claim["availability"] == "failed"
-    assert isinstance(claim["value"], dict)
+    assert claim["value"] is None
+    assert claim["evidence_ids"] == []
+    assert claim["detail_state"] == "failed"
     assert "value_details" not in claim
 
 
@@ -246,7 +248,9 @@ def test_tiny_budget_emits_twenty_registry_complete_and_external_not_checked_env
             registry_claim = next(item for item in envelope["claims"] if item["field"] == "legal_identity")
             website_claim = next(item for item in envelope["claims"] if item["field"] == "official_website")
             assert registry_claim["availability"] == "available"
-            assert website_claim["availability"] == "not_checked"
+            assert website_claim["availability"] == "not_available"
+            assert website_claim["value"] is None
+            assert website_claim["evidence_ids"] == []
             assert envelope["profile"]["evidence"]["website"]["status"] == "not_fetched"
 
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 from copy import deepcopy
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -18,6 +20,7 @@ from norway_company_agent.registry.batch import (  # noqa: E402
     STARTER_PROFILE_KEYS,
     STARTER_WEBSITE_PAGE_KEYS,
     STARTER_WEBSITE_VALUE_KEYS,
+    PRIMARY_FAMILY_MODULES,
     terminal_envelope,
     to_starter_envelope,
     validate_envelopes,
@@ -113,9 +116,13 @@ def test_starter_projection_is_exact_and_does_not_mutate_rich_envelope() -> None
     assert set(starter) == set(STARTER_ENVELOPE_KEYS)
     assert set(starter["modules"]) == set(STARTER_MODULES)
     assert all(set(value) == set(STARTER_MODULE_KEYS) for value in starter["modules"].values())
-    assert set(starter["profile"]) == set(STARTER_PROFILE_KEYS)
-    assert set(starter["profile"]["evidence"]) == set(STARTER_MODULES)
-    assert all(set(STARTER_EVIDENCE_KEYS).issubset(value) for value in starter["profile"]["evidence"].values())
+    assert set(STARTER_PROFILE_KEYS).issubset(starter["profile"])
+    assert set(starter["profile"]["evidence"]) == set(STARTER_MODULES) | set(PRIMARY_FAMILY_MODULES)
+    assert "signals" in starter["profile"]
+    assert all(
+        set(STARTER_EVIDENCE_KEYS).issubset(starter["profile"]["evidence"][module])
+        for module in STARTER_MODULES
+    )
     assert "extraction_method" in starter["profile"]["evidence"]["website"]
 
     website = starter["profile"]["evidence"]["website"]["value"]
@@ -167,6 +174,44 @@ def test_output_shape_flag_and_environment_override() -> None:
     assert batch.resolve_envelope_shape(None, {}) == "starter"
     assert batch.resolve_envelope_shape("full", {}) == "full"
     assert batch.resolve_envelope_shape(None, {"SIGNALPOST_ENVELOPE_SHAPE": "full"}) == "full"
+
+
+def test_primary_quotes_switch_controls_receipts_and_preserves_sidecar(tmp_path: Path) -> None:
+    rich = _full_envelope()
+    receipt_keys = {"quote", "claim_span", "archive_path", "text_sha256", "text_archive_path"}
+    for module in STARTER_MODULES:
+        rich["profile"]["evidence"][module].update({
+            "quote": {"exact": f"proof for {module}"},
+            "claim_span": f"proof for {module}",
+            "archive_path": f"archives/{module}.bin",
+            "text_sha256": "b" * 64,
+            "text_archive_path": f"archives/{module}.txt",
+        })
+    shape = json.loads((ROOT / "tests/fixtures/starter_shape.json").read_text(encoding="utf-8"))
+
+    off_output = tmp_path / "off" / "envelopes.jsonl"
+    with patch.dict(os.environ, {"SIGNALPOST_PRIMARY_QUOTES": "0"}, clear=False):
+        off_sidecar = batch.write_envelope_outputs(off_output, [rich], "starter")
+        off_primary = json.loads(off_output.read_text(encoding="utf-8").splitlines()[0])
+        assert check_rows([off_primary], shape) == []
+    assert off_sidecar is not None
+    assert set(off_primary["profile"]["evidence"]) == set(STARTER_MODULES) | set(PRIMARY_FAMILY_MODULES)
+    assert "signals" in off_primary["profile"]
+    assert all(
+        set(off_primary["profile"]["evidence"][module]) == set(STARTER_EVIDENCE_KEYS)
+        for module in STARTER_MODULES
+    )
+
+    on_output = tmp_path / "on" / "envelopes.jsonl"
+    with patch.dict(os.environ, {"SIGNALPOST_PRIMARY_QUOTES": "1"}, clear=False):
+        on_sidecar = batch.write_envelope_outputs(on_output, [rich], "starter")
+        on_primary = json.loads(on_output.read_text(encoding="utf-8").splitlines()[0])
+        assert check_rows([on_primary], shape) == []
+    assert on_sidecar is not None
+    for module in STARTER_MODULES:
+        record = on_primary["profile"]["evidence"][module]
+        assert receipt_keys <= set(record)
+    assert off_sidecar.read_bytes() == on_sidecar.read_bytes()
 
 
 def test_api_adapter_accepts_starter_rows_without_mutating_them() -> None:

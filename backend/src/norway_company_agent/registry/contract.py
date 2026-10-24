@@ -7,9 +7,11 @@ import re
 import urllib.parse
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from ..core.evidence import evidence, infer_extraction_method, utc_now
+from ..core.evidence_archive import quote_for
 from ..web.website import normalize_social_url
 
 ALLOWED_AVAILABILITY = {"available", "not_available", "blocked", "not_applicable", "ambiguous", "failed", "not_checked"}
@@ -54,7 +56,7 @@ def _availability(record: dict[str, Any] | None) -> str:
     status = str((record or {}).get("status") or "not_checked")
     if status == "available":
         return "available"
-    if status in {"not_found", "not_available"}:
+    if status in {"not_found", "not_available", "not_fetched", "not_checked"}:
         return "not_available"
     if status == "blocked":
         return "blocked"
@@ -102,7 +104,7 @@ def _requires_verifiability(record: dict[str, Any] | None) -> bool:
 
 def _claim_span(record: dict[str, Any]) -> str | None:
     if record.get("claim_span"):
-        return str(record["claim_span"])[:1000]
+        return str(record["claim_span"])
     value = record.get("value")
     source_type = str(record.get("source_type") or record.get("source_class") or "")
     if isinstance(value, dict):
@@ -113,22 +115,22 @@ def _claim_span(record: dict[str, Any]) -> str | None:
             for key in ("navn", "name", "organisasjonsnummer", "organisation_number"):
                 candidate = value.get(key)
                 if candidate not in (None, "") and not isinstance(candidate, (dict, list)):
-                    return str(candidate)[:1000]
+                    return str(candidate)
         for key in ("title", "description", "identity_text_excerpt", "main_text_excerpt", "career_claim_span", "claim_span"):
             if value.get(key):
-                return str(value[key])[:1000]
+                return str(value[key])
         for item in value.get("items") or []:
             if isinstance(item, dict) and (item.get("claim_span") or item.get("title")):
-                return str(item.get("claim_span") or item.get("title"))[:1000]
+                return str(item.get("claim_span") or item.get("title"))
         for item in value.get("postings") or []:
             if isinstance(item, dict) and (item.get("claim_span") or item.get("title")):
-                return str(item.get("claim_span") or item.get("title"))[:1000]
+                return str(item.get("claim_span") or item.get("title"))
         for item in [*(value.get("ads") or []), *(value.get("nav_ads") or [])]:
             if isinstance(item, dict) and (item.get("claim_span") or item.get("title")):
-                return str(item.get("claim_span") or item.get("title"))[:1000]
+                return str(item.get("claim_span") or item.get("title"))
         for part in value.get("parts") or []:
             if isinstance(part, dict) and (part.get("claim_span") or part.get("text")):
-                return str(part.get("claim_span") or part.get("text"))[:1000]
+                return str(part.get("claim_span") or part.get("text"))
         if record.get("field") in {"financials", "financial_history"} and value.get("records"):
             # A normalized fixture may omit the raw response fragment.  The
             # period is a verbatim registry value and keeps the fixture
@@ -142,18 +144,18 @@ def _claim_span(record: dict[str, Any]) -> str | None:
                 else:
                     candidate = period
                 if candidate not in (None, ""):
-                    return str(candidate)[:1000]
+                    return str(candidate)
     if value not in (None, "", [], {}):
         if isinstance(value, (str, int, float, bool)):
-            return str(value)[:1000]
+            return str(value)
         if record.get("field") in {"financials", "financial_history"} and isinstance(value, dict) and value.get("records") and not _requires_verifiability(record):
             # Normalized financial fixtures may omit the raw response fragment;
             # live Brreg fetches attach one in _classified before this fallback.
-            return _dumps_sorted(value)[:1000]
+            return _dumps_sorted(value)
         if not _requires_verifiability(record):
             return _dumps_sorted(value)[:1000]
     if not _requires_verifiability(record):
-        return str(record.get("note") or f"source status: {record.get('status') or 'not_checked'}")[:1000]
+        return str(record.get("note") or f"source status: {record.get('status') or 'not_checked'}")
     return None
 
 
@@ -173,6 +175,19 @@ def _verifiability_reasons(record: dict[str, Any] | None, evidence_row: dict[str
         reasons.append("missing verbatim claim span")
     if not _date_value(row.get("retrieved_at")):
         reasons.append("missing retrieval date")
+    archive_path = row.get("archive_path")
+    if archive_path and row.get("hash_basis") != "replayed_json":
+        try:
+            archived_hash = hashlib.sha256(Path(str(archive_path)).read_bytes()).hexdigest()
+        except OSError:
+            reasons.append("archived body unavailable")
+        else:
+            if archived_hash != content_hash:
+                # Do not publish a claim whose citation points at bytes
+                # different from the body hash.  The analysis audit catches
+                # this too, but the runtime contract must fail closed before
+                # an envelope is emitted.
+                reasons.append("archived body hash mismatch")
     return reasons
 
 
@@ -515,9 +530,14 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             "source_class": record.get("source_class") or record.get("source_type") or "unknown",
             "retrieved_at": record.get("retrieved_at") or completed_at,
             "content_sha256": content_hash,
-            "claim_span": _claim_span(record),
+            "claim_span": ((record.get("quote") or {}).get("exact") if isinstance(record.get("quote"), dict) else None) or (_claim_span(record) if _availability(record) == "available" else None),
             "extraction_method": record.get("extraction_method") or infer_extraction_method(record.get("source_type") or record.get("source_class"), field=field),
+            "availability": _availability(record),
+            "detail_state": str(record.get("status") or "not_checked"),
         }
+        for key in ("quote", "text_sha256", "archive_path", "text_archive_path", "hash_basis"):
+            if record.get(key) is not None:
+                evidence_row[key] = deepcopy(record[key])
         effective_at = record.get("effective_at") or _effective_at(record.get("value"))
         if effective_at:
             evidence_row["effective_at"] = effective_at
@@ -541,19 +561,40 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
 
     def claim(field: str, value: Any, record_name: str, record: dict[str, Any] | None, *, checked_empty: bool = False) -> dict[str, Any]:
         availability = _availability(record)
-        note = None
+        detail_state = str((record or {}).get("status") or "not_checked")
+        note = str((record or {}).get("note") or "") or None
         if availability == "available" and (value in (None, "", [], {}) or checked_empty):
             availability = "not_available"
-            value = {"checked": True} if checked_empty or value in (None, "", [], {}) else value
-        refs = [evidence_ids[record_name]] if record_name in evidence_ids else []
+            value = None
+            note = note or "The checked source returned no value."
+        refs = [evidence_ids[record_name]] if availability == "available" and record_name in evidence_ids else []
+        if availability == "available":
+            supporting_rows = [item for item in output_evidence if item.get("id") in refs]
+            if not refs or any(item.get("availability") != "available" for item in supporting_rows):
+                availability = "not_available"
+                value = None
+                refs = []
+                note = note or "Supporting evidence was not available."
         if availability == "available":
             evidence_row = next((item for item in output_evidence if item.get("id") == refs[0]), None) if refs else None
             reasons = _verifiability_reasons(record, evidence_row)
             if reasons:
                 availability = "not_available"
                 value = None
+                refs = []
                 note = "Evidence failed verifiability checks: " + "; ".join(reasons)
-        result = {"field": field, "value": value, "availability": availability, "confidence": 1.0 if availability == "available" else 0.0, "evidence_ids": refs}
+        if availability != "available":
+            value = None
+            refs = []
+            note = note or "No verified value was available from the checked source."
+        result = {
+            "field": field,
+            "value": value,
+            "availability": availability,
+            "confidence": 1.0 if availability == "available" else 0.0,
+            "evidence_ids": refs,
+            "detail_state": detail_state,
+        }
         if note:
             result["note"] = note
         return result
@@ -570,6 +611,11 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         effective_at: Any = None,
         discovered_via: str | None = None,
         date_span: str | None = None,
+        quote: dict[str, Any] | None = None,
+        text_sha256: str | None = None,
+        archive_path: str | None = None,
+        text_archive_path: str | None = None,
+        hash_basis: str | None = None,
     ) -> str:
         index = len(output_evidence)
         record = {"source_url": source_url, "retrieved_at": retrieved_at, "content_sha256": content_sha256}
@@ -580,9 +626,21 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             "source_class": source_class,
             "retrieved_at": retrieved_at,
             "content_sha256": content_sha256,
-            "claim_span": claim_span[:1000] if claim_span else None,
+            "claim_span": (quote or {}).get("exact") if isinstance(quote, dict) else claim_span,
             "extraction_method": extraction_method,
+            "availability": "available",
+            "detail_state": "available",
         }
+        if quote:
+            row["quote"] = deepcopy(quote)
+        if text_sha256:
+            row["text_sha256"] = text_sha256
+        if archive_path:
+            row["archive_path"] = archive_path
+        if text_archive_path:
+            row["text_archive_path"] = text_archive_path
+        if hash_basis:
+            row["hash_basis"] = hash_basis
         if effective_at:
             row["effective_at"] = effective_at
         if discovered_via:
@@ -592,20 +650,33 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         output_evidence.append(row)
         return identifier
 
+    def repeated_hash(source_url: str, source_class: str, value: Any, supplied: Any = None) -> str | None:
+        if supplied:
+            return str(supplied)
+        # Repository fixtures and deterministic rule records have no fetched
+        # body. Preserve their historical inspectability, but never synthesize
+        # a production/live source digest from our normalized output.
+        probe = {"source_url": source_url, "source_class": source_class}
+        return _canonical_hash(value) if not _requires_verifiability(probe) else None
+
     def repeated_claim(field: str, value: Any, evidence_id: str, **details: Any) -> dict[str, Any]:
         evidence_row = next((item for item in output_evidence if item.get("id") == evidence_id), None)
         reasons = _verifiability_reasons({}, evidence_row)
         if reasons:
+            if evidence_row is not None:
+                evidence_row["availability"] = "not_available"
+                evidence_row["detail_state"] = "failed"
             return {
                 "field": field,
                 "value": None,
                 "availability": "not_available",
                 "confidence": 0.0,
-                "evidence_ids": [evidence_id],
+                "evidence_ids": [],
                 "note": "Evidence failed verifiability checks: " + "; ".join(reasons),
+                "detail_state": "failed",
                 **details,
             }
-        return {"field": field, "value": value, "availability": "available", "confidence": 1.0, "evidence_ids": [evidence_id], **details}
+        return {"field": field, "value": value, "availability": "available", "confidence": 1.0, "evidence_ids": [evidence_id], "detail_state": "available", **details}
 
     def social_match_key(url: str) -> str:
         parsed = urllib.parse.urlparse(url if "://" in url else "https://" + url)
@@ -618,10 +689,28 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         path = parsed.path.rstrip("/").casefold()
         return host + path + (f"?{parsed.query.casefold()}" if parsed.query else "")
 
-    def social_link_proof(website: dict[str, Any], social_url: str) -> tuple[str, str, str, str]:
+    def social_link_proof(website: dict[str, Any], social_url: str) -> tuple[str, str, str, str, dict[str, Any] | None, str | None, str | None, str | None]:
         value = website.get("value") or {}
         target = normalize_social_url(social_url) or {"url": social_url}
         target_url = str(target.get("url") or social_url).casefold()
+        for link in value.get("social_links") or []:
+            if not isinstance(link, dict):
+                continue
+            normalized = normalize_social_url(str(link.get("url") or ""))
+            proof = link.get("wikidata_proof") if isinstance(link.get("wikidata_proof"), dict) else None
+            if not normalized or str(normalized.get("url") or "").casefold() != target_url or not proof:
+                continue
+            quote = proof.get("quote") if isinstance(proof.get("quote"), dict) else None
+            return (
+                str(proof.get("source_url") or FALLBACK_EVIDENCE_URL),
+                str((quote or {}).get("exact") or social_url),
+                "wikidata_sparql_row",
+                str(proof.get("content_sha256") or ""),
+                quote,
+                str(proof.get("archive_path") or "") or None,
+                None,
+                None,
+            )
         containers = [value, *(value.get("pages") or [])]
         for container in containers:
             if not isinstance(container, dict):
@@ -632,7 +721,17 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                 href = str(link.get("url") or link.get("href") or "")
                 normalized = normalize_social_url(href)
                 if normalized and str(normalized.get("url") or "").casefold() == target_url:
-                    return (str(container.get("url") or website.get("source_url") or FALLBACK_EVIDENCE_URL), str(link.get("text") or href or social_url), "html_link", str(container.get("content_sha256") or value.get("content_sha256") or website.get("content_sha256") or _canonical_hash(value)))
+                    quote = link.get("quote") if isinstance(link.get("quote"), dict) else website.get("quote")
+                    return (
+                        str(container.get("url") or website.get("source_url") or FALLBACK_EVIDENCE_URL),
+                        str((quote or {}).get("exact") or link.get("text") or href or social_url),
+                        "html_link",
+                        str(container.get("content_sha256") or value.get("content_sha256") or website.get("content_sha256") or _canonical_hash(value)),
+                        quote,
+                        str(container.get("archive_path") or value.get("archive_path") or website.get("archive_path") or "") or None,
+                        str(container.get("text_sha256") or value.get("text_sha256") or website.get("text_sha256") or "") or None,
+                        str(container.get("text_archive_path") or value.get("text_archive_path") or website.get("text_archive_path") or "") or None,
+                    )
 
         def same_as(node: Any) -> bool:
             if isinstance(node, dict):
@@ -648,8 +747,42 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             return False
 
         if same_as(value.get("structured_organisations") or []) or same_as(value.get("json_ld") or []):
-            return (str(value.get("final_url") or website.get("source_url") or FALLBACK_EVIDENCE_URL), social_url, "jsonld_sameas", str(value.get("content_sha256") or website.get("content_sha256") or _canonical_hash(value)))
-        return (str(value.get("final_url") or website.get("source_url") or FALLBACK_EVIDENCE_URL), social_url, "html_link", str(value.get("content_sha256") or website.get("content_sha256") or _canonical_hash(value)))
+            # A social URL may be discovered in a secondary page.  Prefer that
+            # page's quote and archive instead of pairing it with the
+            # homepage hash, which makes offsets unverifiable.
+            page_proof = next(
+                (
+                    page
+                    for page in value.get("pages") or []
+                    if isinstance(page, dict)
+                    and isinstance(page.get("social_link_quotes"), dict)
+                    and target_url in page["social_link_quotes"]
+                ),
+                None,
+            )
+            quote = (page_proof or {}).get("social_link_quotes", {}).get(target_url) if page_proof else None
+            quote = quote or (value.get("social_link_quotes") or {}).get(target_url) or website.get("quote")
+            proof = page_proof or value
+            return (
+                str(proof.get("url") or value.get("final_url") or website.get("source_url") or FALLBACK_EVIDENCE_URL),
+                str((quote or {}).get("exact") or social_url),
+                "jsonld_sameas",
+                str(proof.get("content_sha256") or value.get("content_sha256") or website.get("content_sha256") or _canonical_hash(value)),
+                quote,
+                str(proof.get("archive_path") or value.get("archive_path") or website.get("archive_path") or "") or None,
+                str(proof.get("text_sha256") or value.get("text_sha256") or website.get("text_sha256") or "") or None,
+                str(proof.get("text_archive_path") or value.get("text_archive_path") or website.get("text_archive_path") or "") or None,
+            )
+        return (
+            str(value.get("final_url") or website.get("source_url") or FALLBACK_EVIDENCE_URL),
+            social_url,
+            "html_link",
+            str(value.get("content_sha256") or website.get("content_sha256") or _canonical_hash(value)),
+            website.get("quote"),
+            str(value.get("archive_path") or website.get("archive_path") or "") or None,
+            str(value.get("text_sha256") or website.get("text_sha256") or "") or None,
+            str(value.get("text_archive_path") or website.get("text_archive_path") or "") or None,
+        )
 
     claims: list[dict[str, Any]] = []
     if not profile.get("_missing_registry") and not profile.get("input_error"):
@@ -695,7 +828,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             activity_value = (activity or {}).get("value") or {}
             claims.append(claim("public_activity", activity_value, activity_name, activity, checked_empty=activity.get("status") == "available" and not (activity_value.get("items") if isinstance(activity_value, dict) else activity_value)))
         else:
-            claims.append({"field": "public_activity", "value": {"checked": False}, "availability": "not_checked", "confidence": 0.0, "evidence_ids": []})
+            claims.append({"field": "public_activity", "value": None, "availability": "not_available", "confidence": 0.0, "evidence_ids": [], "detail_state": "not_fetched", "note": "The public-activity source was not checked."})
 
         financial_name, financial = source("financials")
         financial_value = (financial or {}).get("value") or {}
@@ -737,7 +870,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         group_name, group = source("group")
         claims.append(claim("group_links", (group or {}).get("value"), group_name, group, checked_empty=bool(group and not (group or {}).get("value"))))
 
-        official_value = (profile.get("claims") or {}).get("official_website") or website_value
+        official_value = website_value or (profile.get("claims") or {}).get("official_website") or {}
         official_claim = claim("official_website", official_value, website_name, website, checked_empty=bool(website and not official_value))
         if official_claim["availability"] == "available":
             # The profile/cache keeps the complete website object.  The emitted
@@ -749,7 +882,9 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                 {},
             )
             official_claim["value"] = str(first_evidence.get("source_url") or (official_value or {}).get("final_url") or "")
-            official_claim["value_details"] = deepcopy(official_value)
+            # The terminal envelope builds the contract from its copied
+            # profile; sharing this graph avoids a second full page tree.
+            official_claim["value_details"] = official_value
         claims.append(official_claim)
 
         profiles_value = website_value.get("social_links") or []
@@ -775,9 +910,11 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                 if canonical in seen_social:
                     continue
                 seen_social.add(canonical)
-                source_url, claim_span, method, content_hash = social_link_proof(website, canonical)
-                social_id = repeated_evidence("social_profile", source_url=source_url, source_class="company_owned", retrieved_at=str(website.get("retrieved_at") or completed_at), content_sha256=content_hash, claim_span=claim_span, extraction_method=method)
-                claims.append(repeated_claim("social_profile", builderr_social_value(canonical), social_id, match_key=social_match_key(canonical)))
+                source_url, claim_span, method, content_hash, quote, archive_path, text_sha256, text_archive_path = social_link_proof(website, canonical)
+                is_wikidata = str(link.get("source") or "") == "wikidata"
+                wikidata_proof = link.get("wikidata_proof") if isinstance(link.get("wikidata_proof"), dict) else {}
+                social_id = repeated_evidence("social_profile", source_url=source_url, source_class="wikidata" if is_wikidata else "company_owned", retrieved_at=str(wikidata_proof.get("retrieved_at") or website.get("retrieved_at") or completed_at), content_sha256=content_hash, claim_span=claim_span, extraction_method=method, quote=quote, archive_path=archive_path, text_sha256=text_sha256, text_archive_path=text_archive_path, hash_basis=wikidata_proof.get("hash_basis") if is_wikidata else None)
+                claims.append(repeated_claim("social_profile", builderr_social_value(canonical), social_id, match_key=social_match_key(canonical), match_basis="wikidata_org_number" if is_wikidata else "verified_company_site_link"))
 
         hiring_source = hiring if isinstance(hiring, dict) else None
         if hiring_source:
@@ -786,7 +923,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             if hiring_value_dict.get("careers_page_url"):
                 career_urls.append(str(hiring_value_dict["careers_page_url"]))
             for career_url in career_urls:
-                career_id = repeated_evidence("hiring_signal", source_url=career_url, source_class="company_owned", retrieved_at=str(hiring_source.get("retrieved_at") or completed_at), content_sha256=str(hiring_source.get("content_sha256") or _canonical_hash(hiring_value_dict)), claim_span=str(hiring_value_dict.get("career_claim_span") or career_url), extraction_method=str(hiring_source.get("extraction_method") or "html_text_span"))
+                career_id = repeated_evidence("hiring_signal", source_url=career_url, source_class="company_owned", retrieved_at=str(hiring_source.get("retrieved_at") or completed_at), content_sha256=repeated_hash(career_url, "company_owned", hiring_value_dict, hiring_source.get("content_sha256")), claim_span=str(hiring_value_dict.get("career_claim_span") or career_url), extraction_method=str(hiring_source.get("extraction_method") or "html_text_span"), quote=hiring_value_dict.get("career_quote") or hiring_source.get("quote"), archive_path=hiring_source.get("archive_path"), text_sha256=hiring_source.get("text_sha256"), text_archive_path=hiring_source.get("text_archive_path"))
                 claims.append(repeated_claim("hiring_signal", career_url, career_id, value_details={"kind": "careers_page"}))
             postings = list(hiring_value_dict.get("postings") or [])
             if not postings:
@@ -808,10 +945,14 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                     source_url=posting_url,
                     source_class=str(posting.get("source_class") or hiring_source.get("source_class") or "company_owned"),
                     retrieved_at=str(hiring_source.get("retrieved_at") or completed_at),
-                    content_sha256=str(posting.get("content_sha256") or hiring_source.get("content_sha256") or _canonical_hash(posting)),
+                    content_sha256=repeated_hash(posting_url, str(posting.get("source_class") or hiring_source.get("source_class") or "company_owned"), posting, posting.get("content_sha256") or hiring_source.get("content_sha256")),
                     claim_span=str(posting.get("claim_span") or posting.get("title") or posting_url),
                     extraction_method=str(posting.get("extraction_method") or hiring_source.get("extraction_method") or "html_text_span"),
                     effective_at=posting.get("effective_at") or posting.get("posted") or posting.get("published") or posting.get("date"),
+                    quote=posting.get("quote"),
+                    text_sha256=posting.get("text_sha256"),
+                    archive_path=posting.get("archive_path"),
+                    text_archive_path=posting.get("text_archive_path"),
                 )
                 claims.append(repeated_claim("hiring_signal", posting_url, posting_id, value_details={"kind": "posting", "title": posting.get("title") or ""}))
 
@@ -823,24 +964,28 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                     continue
                 published_at = str(item.get("published_at") or item.get("date"))
                 article_url = str(item.get("article_url") if item.get("article_verified") and item.get("article_url") else item.get("url"))
-                evidence_url = article_url if item.get("article_verified") else str(item.get("source_url") or article_url)
+                evidence_url = article_url if item.get("article_verified") else str(item.get("url") or item.get("source_url") or article_url)
                 article_id = repeated_evidence(
                     "dated_news",
                     source_url=evidence_url,
                     source_class=str(item.get("source_class") or activity_source.get("source_class") or "company_owned"),
                     retrieved_at=str(activity_source.get("retrieved_at") or completed_at),
-                    content_sha256=str(item.get("article_content_sha256") or activity_source.get("content_sha256") or _canonical_hash(item)),
-                    claim_span=str(item.get("article_claim_span") if item.get("article_verified") else item.get("claim_span") or item.get("title") or "")[:1000],
+                    content_sha256=repeated_hash(evidence_url, str(item.get("source_class") or activity_source.get("source_class") or "company_owned"), item, item.get("article_content_sha256") or item.get("content_sha256") or activity_source.get("content_sha256")),
+                    claim_span=str(item.get("article_claim_span") if item.get("article_verified") else item.get("claim_span") or item.get("title") or ""),
                     extraction_method=str(item.get("article_extraction_method") if item.get("article_verified") else item.get("extraction_method") or activity_source.get("extraction_method") or "html_text_span"),
                     effective_at=published_at,
                     discovered_via=str(item.get("discovered_via") or activity_source.get("source_url") or ""),
                     date_span=str(item.get("date_span") or published_at),
+                    quote=item.get("article_quote") if item.get("article_verified") else item.get("quote"),
+                    text_sha256=item.get("article_text_sha256") if item.get("article_verified") else item.get("text_sha256"),
+                    archive_path=item.get("article_archive_path") if item.get("article_verified") else item.get("archive_path"),
+                    text_archive_path=item.get("article_text_archive_path") if item.get("article_verified") else item.get("text_archive_path"),
                 )
                 claims.append(repeated_claim("dated_news", f"{item.get('title')} ({published_at})", article_id, value_details={"title": item.get("title"), "published_at": published_at, "url": article_url}))
 
         synthesis = _synthesis(profile, claims, output_evidence, completed_at)
         brief_claim = next((item for item in claims if item.get("field") == "company_brief"), None)
-        if brief_claim is not None:
+        if brief_claim is not None and brief_claim.get("availability") == "available":
             brief_value = brief_claim.get("value") if isinstance(brief_claim.get("value"), dict) else {"summary": brief_claim.get("value")}
             brief_claim["value"] = {**brief_value, **synthesis}
 

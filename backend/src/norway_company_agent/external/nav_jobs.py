@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterator
 
 from bs4 import BeautifulSoup
 
+from ..core.evidence_archive import archive_bytes, quote_for
 from ..core.orgnumber import digits_only, is_valid_org_number
 from .external_footprint import connector_policy_entry, observation_id
 from ..web.website import SAFE_OPENER, assert_public_url
@@ -298,6 +299,8 @@ def verify_public_page(
     retrieved_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     try:
         html = fetcher(url, timeout) if fetcher else _fetch_public_page(url, timeout)
+        raw_bytes = html if isinstance(html, bytes) else str(html).encode("utf-8")
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
         extracted, payload_reason = _find_public_ad_payload(html, url)
         extracted = _normalise_public_ad(extracted) if extracted else None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
@@ -333,19 +336,27 @@ def verify_public_page(
         "source": extracted.get("source") or "NAV public page",
         "source_url": url,
     }
+    archived = archive_bytes(raw_bytes)
+    quote = quote_for(title, raw_text, text_view="raw")
+    parsed = {
+        "organisation_number": actual_org,
+        "employer_organisation_number": actual_org,
+        "employer_name": employer.get("name"),
+        "homepage": (employer.get("homepage") or "").strip() or None,
+        "contact_email_domains": [],
+        "ad": ad,
+        "extraction_method": "nav_public_page",
+        "_quote": quote,
+        "_archive_path": archived.get("archive_path"),
+        "_content_sha256": archived.get("content_sha256"),
+    }
     return {
         "ok": True,
-        "parsed": {
-            "organisation_number": actual_org,
-            "employer_organisation_number": actual_org,
-            "employer_name": employer.get("name"),
-            "homepage": (employer.get("homepage") or "").strip() or None,
-            "contact_email_domains": [],
-            "ad": ad,
-            "extraction_method": "nav_public_page",
-        },
+        "parsed": parsed,
         "retrieved_at": retrieved_at,
-        "content_sha256": payload_hash,
+        "content_sha256": archived.get("content_sha256") or payload_hash,
+        "archive_path": archived.get("archive_path"),
+        "quote": quote,
     }
 
 
@@ -540,6 +551,8 @@ def build_job_observation(
             "extent": ad.get("extent"), "occupation_categories": ad.get("occupationCategories") or ad.get("occupation_categories"),
         },
         "index_window_days": 90,
+        **({"quote": parsed.get("_quote")} if parsed.get("_quote") else {}),
+        **({"archive_path": parsed.get("_archive_path")} if parsed.get("_archive_path") else {}),
     }
 
 
@@ -632,6 +645,12 @@ def collect(profile: dict[str, Any], *, now: datetime, context: dict[str, Any] |
                         "index_built_at": (context.get("index_meta") or {}).get("built_at"),
                         "feed_source_url": FEED_SOURCE_URL,
                     })
+                    if parsed.get("_quote"):
+                        ad["quote"] = parsed["_quote"]
+                    if parsed.get("_archive_path"):
+                        ad["archive_path"] = parsed["_archive_path"]
+                    if parsed.get("_content_sha256"):
+                        ad["content_sha256"] = parsed["_content_sha256"]
                     live_ads.append(ad)
                     parsed_ads.append(aligned)
                     observations.append(observation)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Iterable
@@ -12,8 +13,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from norway_company_agent.registry.batch import (
     HYBRID_ENVELOPE_KEYS,
+    PRIMARY_EVIDENCE_EXTRA_KEYS,
+    PRIMARY_FAMILY_MODULES,
     STARTER_MODULES,
 )
+
+
+def _primary_evidence_allowed_extra() -> tuple[str, ...]:
+    if str(os.environ.get("SIGNALPOST_PRIMARY_QUOTES", "1")).strip() == "0":
+        return ()
+    # extraction_method was already an explicit website receipt extension;
+    # the S43 quote switch adds exactly the five receipt keys below.
+    return ("extraction_method", *PRIMARY_EVIDENCE_EXTRA_KEYS)
 
 
 def _diff(path: str, actual: Iterable[str], expected: Iterable[str], *, allowed_extra: Iterable[str] = ()) -> dict[str, Any] | None:
@@ -42,11 +53,19 @@ def check_rows(rows: list[dict[str, Any]], shape: dict[str, Any]) -> list[dict[s
         for path, actual, expected in (
             (prefix, row.keys(), envelope_keys),
             (f"{prefix}.modules", (row.get("modules") or {}).keys(), shape["modules"]),
-            (f"{prefix}.profile", (row.get("profile") or {}).keys(), shape["profile"]),
         ):
             difference = _diff(path, actual, expected)
             if difference:
                 differences.append(difference)
+        profile = row.get("profile") if isinstance(row.get("profile"), dict) else {}
+        difference = _diff(
+            f"{prefix}.profile",
+            profile.keys(),
+            shape["profile"],
+            allowed_extra=("signals",),
+        )
+        if difference:
+            differences.append(difference)
         modules = row.get("modules") if isinstance(row.get("modules"), dict) else {}
         for module in STARTER_MODULES:
             value = modules.get(module)
@@ -58,7 +77,12 @@ def check_rows(rows: list[dict[str, Any]], shape: dict[str, Any]) -> list[dict[s
                     differences.append(difference)
         profile = row.get("profile") if isinstance(row.get("profile"), dict) else {}
         profile_evidence = profile.get("evidence") if isinstance(profile.get("evidence"), dict) else {}
-        difference = _diff(f"{prefix}.profile.evidence", profile_evidence.keys(), shape["modules"])
+        difference = _diff(
+            f"{prefix}.profile.evidence",
+            profile_evidence.keys(),
+            shape["modules"],
+            allowed_extra=PRIMARY_FAMILY_MODULES,
+        )
         if difference:
             differences.append(difference)
         for module in STARTER_MODULES:
@@ -70,11 +94,16 @@ def check_rows(rows: list[dict[str, Any]], shape: dict[str, Any]) -> list[dict[s
                 f"{prefix}.profile.evidence.{module}",
                 value.keys(),
                 shape["evidence"],
-                allowed_extra=("extraction_method",),
+                allowed_extra=_primary_evidence_allowed_extra(),
             )
             if difference:
                 differences.append(difference)
             if module == "website":
+                if value.get("value") is None:
+                    # A null unavailable website value is part of the saved
+                    # starter contract; there are no nested website paths to
+                    # compare in that row.
+                    continue
                 website = value.get("value") if isinstance(value.get("value"), dict) else {}
                 difference = _diff(f"{prefix}.profile.evidence.website.value", website.keys(), shape["website_value"])
                 if difference:

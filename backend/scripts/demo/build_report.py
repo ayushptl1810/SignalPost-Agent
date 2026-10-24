@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any
 
 
@@ -75,8 +77,7 @@ def _posting_count(value: Any) -> int:
     return sum(len(value.get(key) or []) for key in ("postings", "company_site_postings", "nav_ads", "ads") if isinstance(value.get(key), list))
 
 
-def _payload(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    payload: list[dict[str, Any]] = []
+def _payload_iter(rows: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
     for row in rows:
         profile = row.get("profile") or {}
         raw = profile.get("raw") or {}
@@ -115,7 +116,7 @@ def _payload(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         financials = _claim_value(claims, "latest_annual_accounts")
         hiring_value = _claim_value(claims, "hiring")
         activity_value = _claim_value(claims, "public_activity")
-        payload.append({
+        yield {
             "organisation_number": row.get("organisation_number"),
             "name": profile.get("name") or raw.get("navn") or row.get("organisation_number"),
             "municipality": profile.get("municipality") or raw.get("forretningsadresse.kommune") or raw.get("postadresse.kommune") or "",
@@ -130,12 +131,29 @@ def _payload(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "financial_period": _compact((financials or {}).get("period")) if isinstance(financials, dict) else None,
             "hiring_count": _posting_count(hiring_value),
             "news_count": len((activity_value or {}).get("items") or []) if isinstance(activity_value, dict) else 0,
-        })
-    return payload
+        }
 
 
-def build_report(rows: list[dict[str, Any]]) -> str:
-    data = json.dumps(_payload(rows), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+def _payload(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Materialized compatibility view for callers that need a list."""
+    return list(_payload_iter(rows))
+
+
+def _payload_json(rows: Iterable[dict[str, Any]]) -> str:
+    """Serialize compact viewer rows incrementally rather than retaining a list."""
+    output = io.StringIO("[")
+    first = True
+    for item in _payload_iter(rows):
+        if not first:
+            output.write(",")
+        output.write(json.dumps(item, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+        first = False
+    output.write("]")
+    return output.getvalue()
+
+
+def build_report(rows: Iterable[dict[str, Any]]) -> str:
+    data = _payload_json(rows)
     data = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     css = r"""
 :root { color-scheme: light; --ink:#17202a; --muted:#5f6b76; --line:#d9e0e7; --accent:#075985; --soft:#f4f7fa; --good:#166534; --warn:#92400e; }
@@ -330,6 +348,17 @@ search.addEventListener('input',()=>{state.page=0;renderList();}); Object.values
 <div class="toolbar-actions"><label>Website <select id="website"><option value="any">Any</option><option value="yes">Available</option><option value="no">Unknown</option></select></label><label>News <select id="news"><option value="any">Any</option><option value="yes">Has dated news</option><option value="no">No dated news</option></select></label><label>Hiring <select id="hiring"><option value="any">Any</option><option value="yes">Has postings</option><option value="no">No postings</option></select></label><label>Sort <select id="sort"><option value="name">Name A-Z</option><option value="filled">Most data found</option><option value="all">All five areas</option><option value="news">Most dated news</option></select></label><button id="reset" type="button">Reset filters</button><span id="result-count" class="muted" aria-live="polite"></span></div>
 <div class="layout"><section class="panel" aria-label="Company index"><div class="panel-title">Company index</div><div id="company-list"></div><div class="pager"><button id="prev" type="button">Previous</button><span id="page-label">Page 1</span><button id="next" type="button">Next</button></div></section><section class="panel" aria-live="polite"><div class="panel-title">Company view</div><div id="company-view" style="padding:14px"></div></section></div></main>
 <script type="application/json" id="report-data">{data}</script><script>{js}</script></body></html>"""
+
+
+def build_report_path(path: str | Path) -> str:
+    """Build the viewer from JSONL without loading all rich envelopes."""
+    def rows() -> Iterable[dict[str, Any]]:
+        with Path(path).open(encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    yield json.loads(line)
+
+    return build_report(rows())
 
 
 def main() -> None:

@@ -27,6 +27,7 @@ import tldextract
 import trafilatura
 
 from ..core.evidence import evidence
+from ..core.evidence_archive import archive_bytes, quote_for
 
 USER_AGENT = "builderr-signalpost-poc/0.1 (+https://builderr.ai)"
 SOCIAL_HOSTS = {
@@ -277,11 +278,157 @@ class ResolutionFailureBreaker:
                 )
 
 
-def network_preflight(hosts: tuple[str, ...] = ("data.brreg.no", "example.com")) -> dict[str, Any]:
-    """Resolve known public hosts before a network-backed run starts."""
+COMPANY_SITE_EGRESS_FAILURE_KINDS = frozenset({"resolution", "connect", "timeout"})
+
+
+def classify_company_site_fetch(evidence_record: dict[str, Any] | None, metrics: dict[str, Any] | None) -> str:
+    """Classify one real company-site fetch for the run-level egress breaker."""
+    evidence_record = evidence_record or {}
+    metrics = metrics or {}
+    if evidence_record.get("status") == "available":
+        return "success"
+    failure_kind = str(metrics.get("failure_kind") or "")
+    if failure_kind in COMPANY_SITE_EGRESS_FAILURE_KINDS:
+        return failure_kind
+    if int(metrics.get("status_code") or 0) >= 400:
+        return "http"
+    if metrics.get("blocked") or evidence_record.get("status") == "blocked":
+        return "blocked"
+    if evidence_record.get("status") == "source_error":
+        return "parse"
+    return "other"
+
+
+class CompanySiteEgressBreaker:
+    """Trip only when the first threshold of real site fetches all fail at egress."""
+
+    def __init__(self, *, threshold: int = 30) -> None:
+        if threshold < 1:
+            raise ValueError("invalid company-site egress breaker threshold")
+        self.threshold = int(threshold)
+        self.attempts = 0
+        self.successes = 0
+        self.connection_failures = 0
+        self.non_connection_failures = 0
+        self._errors: Counter[str] = Counter()
+        self._tripped = False
+        self._lock = threading.Lock()
+
+    @property
+    def tripped(self) -> bool:
+        with self._lock:
+            return self._tripped
+
+    def observe_outcome(self, outcome: str, *, error: str | None = None) -> bool:
+        """Observe one fetch; return whether the breaker is now open."""
+        outcome = str(outcome or "other")
+        with self._lock:
+            self.attempts += 1
+            if outcome == "success":
+                self.successes += 1
+            elif outcome in COMPANY_SITE_EGRESS_FAILURE_KINDS:
+                self.connection_failures += 1
+                self._errors[outcome] += 1
+            else:
+                self.non_connection_failures += 1
+                self._errors[outcome] += 1
+            if (
+                self.attempts == self.threshold
+                and self.successes == 0
+                and self.connection_failures == self.threshold
+            ):
+                self._tripped = True
+            return self._tripped
+
+    def observe(
+        self,
+        evidence_record: dict[str, Any] | None,
+        metrics: dict[str, Any] | None,
+        *,
+        attempted: bool = True,
+    ) -> bool:
+        """Observe a direct fetch result, ignoring cached/non-fetch operations."""
+        if not attempted or (metrics or {}).get("cache_hit"):
+            return self.tripped
+        outcome = classify_company_site_fetch(evidence_record, metrics)
+        error = str((metrics or {}).get("error") or (evidence_record or {}).get("note") or "") or None
+        return self.observe_outcome(outcome, error=error)
+
+    def observe_many(self, attempts: list[dict[str, Any]] | None) -> bool:
+        for attempt in attempts or []:
+            if not isinstance(attempt, dict):
+                continue
+            self.observe_outcome(str(attempt.get("outcome") or "other"), error=str(attempt.get("error") or "") or None)
+            if self.tripped:
+                break
+        return self.tripped
+
+    def report(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "threshold": self.threshold,
+                "breaker_tripped": self._tripped,
+                "attempts": self.attempts,
+                "successes": self.successes,
+                "connection_failures": self.connection_failures,
+                "non_connection_failures": self.non_connection_failures,
+                "errors": [{"kind": kind, "count": count} for kind, count in sorted(self._errors.items())],
+            }
+
+
+REACHABILITY_PROBE_HOSTS = ("nrk.no", "norge.no", "regjeringen.no")
+
+
+def _company_site_reachability_probe(hosts: tuple[str, ...] = REACHABILITY_PROBE_HOSTS) -> dict[str, Any]:
+    """Probe fixed public Norwegian homepages without turning the check into a gate."""
+    if str(os.environ.get("SIGNALPOST_REACHABILITY_PROBE", "1")).strip() == "0":
+        return {"enabled": False, "hosts": list(hosts), "company_site_reachable": None, "reason": "disabled"}
+    dns_results: list[dict[str, Any]] = []
+    for host in hosts:
+        try:
+            addresses = {
+                item[4][0]
+                for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            }
+            host_dns_ok = bool(addresses) and all(ipaddress.ip_address(address).is_global for address in addresses)
+            dns_results.append({"host": host, "ok": host_dns_ok, "addresses": sorted(addresses)})
+            if not host_dns_ok:
+                dns_results[-1]["error"] = "no public address returned"
+        except (OSError, ValueError) as exc:
+            dns_results.append({"host": host, "ok": False, "addresses": [], "error": str(exc)})
+    dns_ok = bool(hosts) and all(item.get("ok") for item in dns_results)
+    dns_error = "; ".join(f"{item['host']}: {item['error']}" for item in dns_results if item.get("error")) or None
+    attempts: list[dict[str, Any]] = []
+    for host in hosts:
+        started = time.monotonic()
+        request = urllib.request.Request(f"https://{host}/", headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
+        try:
+            with SAFE_OPENER.open(request, timeout=3.0) as response:
+                response.read(1024)
+                status = int(getattr(response, "status", 200) or 200)
+            attempts.append({"host": host, "ok": True, "status": status, "elapsed_ms": round((time.monotonic() - started) * 1000, 3)})
+        except Exception as exc:  # noqa: BLE001 - a warn-only diagnostic must not abort the run
+            attempts.append({"host": host, "ok": False, "error": type(exc).__name__, "elapsed_ms": round((time.monotonic() - started) * 1000, 3)})
+    successful = sum(1 for item in attempts if item.get("ok"))
+    return {
+        "enabled": True,
+        "hosts": list(hosts),
+        "dns_host": hosts[0] if hosts else None,
+        "dns_ok": dns_ok,
+        "dns_error": dns_error,
+        "dns_results": dns_results,
+        "attempts": attempts,
+        "successful_homepages": successful,
+        "company_site_reachable": bool(dns_ok and successful),
+    }
+
+
+def network_preflight(hosts: tuple[str, ...] | None = None, *, reachability_hosts: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """Resolve known public hosts and optionally run the warn-only site probe."""
+    known_hosts = hosts or ("data.brreg.no", "example.com")
     resolved: dict[str, list[str]] = {}
     failures: dict[str, str] = {}
-    for host in hosts:
+    for host in known_hosts:
         try:
             addresses = {
                 item[4][0]
@@ -296,7 +443,16 @@ def network_preflight(hosts: tuple[str, ...] = ("data.brreg.no", "example.com"))
     if failures:
         detail = "; ".join(f"{host}: {reason}" for host, reason in failures.items())
         raise NetworkPreflightError(f"network preflight failed ({detail})")
-    return {"hosts": resolved, "checked_at": time.time()}
+    # Explicit host lists are used by unit tests and callers that only want the
+    # historical DNS prerequisite. The competition runner calls this function
+    # with no arguments and gets the additional fixed-site probe.
+    probe_hosts = REACHABILITY_PROBE_HOSTS if hosts is None and reachability_hosts is None else tuple(reachability_hosts or ())
+    result = {"hosts": resolved, "checked_at": time.time()}
+    if probe_hosts:
+        probe = _company_site_reachability_probe(probe_hosts)
+        probe_passed = probe.get("company_site_reachable") is not False
+        result.update({"passed": probe_passed, "company_site_reachable": probe.get("company_site_reachable"), "reachability_probe": probe})
+    return result
 
 
 @contextmanager
@@ -335,7 +491,7 @@ def _response_socket(response: Any) -> Any | None:
 class HostRequestPolicy:
     """Coordinate concurrent retrievals without overloading one host."""
 
-    def __init__(self, *, min_interval: float = 1.0, max_inflight: int = 2, breaker_threshold: int = 3, cache_max_entries: int = 1000, cache_max_bytes: int = 50_000_000) -> None:
+    def __init__(self, *, min_interval: float = 1.0, max_inflight: int = 2, breaker_threshold: int = 3, cache_max_entries: int = 128, cache_max_bytes: int = 4_000_000) -> None:
         if min_interval < 0 or max_inflight < 1:
             raise ValueError("invalid host request policy")
         self.min_interval = min_interval
@@ -408,6 +564,12 @@ class HostRequestPolicy:
                 self._cache_bytes -= old_size
             self._homepage_cache[domain] = (copy.deepcopy(record), size)
             self._cache_bytes += size
+
+    def clear_homepage_cache(self) -> None:
+        """Release cached page metadata once a run no longer needs replays."""
+        with self._condition:
+            self._homepage_cache.clear()
+            self._cache_bytes = 0
 
     def robots(self, url: str, timeout: float) -> tuple[bool, list[str]]:
         host = self.host_key(url)
@@ -579,8 +741,69 @@ def _social_links(base_url: str, soup: BeautifulSoup) -> list[dict[str, str]]:
     return sorted(found.values(), key=lambda item: (item["platform"], item["url"]))
 
 
-def structured_social_links(value: Any) -> list[dict[str, str]]:
+def _social_link_context(base_url: str, soup: BeautifulSoup) -> list[dict[str, str]]:
+    """Retain only the page location needed for the S43 homepage exception."""
+    found: list[dict[str, str]] = []
+    for anchor in soup.select("a[href]"):
+        normalized = normalize_social_url(urllib.parse.urljoin(base_url, str(anchor.get("href") or "")))
+        if not normalized:
+            continue
+        node = anchor
+        labels: list[str] = []
+        for _ in range(4):
+            if node is None:
+                break
+            labels.append(str(getattr(node, "name", "") or ""))
+            labels.extend(str(node.get(key) or "") for key in ("id", "class", "role"))
+            node = node.parent
+        context = " ".join(labels).casefold()
+        location = "footer" if "footer" in context else "header" if "header" in context or "navigation" in context or "nav" in context else "body"
+        found.append({"platform": normalized["platform"], "url": normalized["url"], "location": location})
+    return found
+
+
+def structured_social_links(value: Any, *, legal_name: str | None = None, organisation_number: str | None = None) -> list[dict[str, str]]:
     found: dict[tuple[str, str], dict[str, str]] = {}
+
+    def trusted_organisation(node: dict[str, Any]) -> bool:
+        if not legal_name and not organisation_number:
+            return True
+        kind = node.get("@type") or node.get("type")
+        kinds = {str(item).casefold() for item in (kind if isinstance(kind, list) else [kind])}
+        if not kinds & {"organization", "corporation", "localbusiness"}:
+            return False
+        expected_tokens = {token for token in re.findall(r"[\wÀ-ÿÆØÅæøå'-]+", str(legal_name or "").casefold()) if len(token) > 2 and token not in {"as", "asa"}}
+        node_text = json.dumps(node, ensure_ascii=False, default=str).casefold()
+        name_match = not expected_tokens or all(token in node_text for token in expected_tokens)
+        digits = re.sub(r"\D", "", node_text)
+        org_match = not organisation_number or str(organisation_number) in digits
+        return name_match and org_match
+
+    def walk(node: Any, *, trusted: bool = False) -> None:
+        if isinstance(node, dict):
+            trusted = trusted or trusted_organisation(node)
+            same_as = node.get("sameAs")
+            urls = same_as if isinstance(same_as, list) else [same_as]
+            if trusted:
+                for raw in urls:
+                    if not isinstance(raw, str):
+                        continue
+                    normalized = normalize_social_url(raw.strip())
+                    if normalized:
+                        found[(normalized["platform"], normalized["url"])] = normalized
+            for child in node.values():
+                walk(child, trusted=trusted)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child, trusted=trusted)
+
+    walk(value)
+    return sorted(found.values(), key=lambda item: (item["platform"], item["url"]))
+
+
+def _structured_social_quotes(value: Any, body: str) -> dict[str, dict[str, Any]]:
+    """Keep raw JSON-LD URL quotes without retaining the full source body."""
+    found: dict[str, dict[str, Any]] = {}
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):
@@ -590,8 +813,11 @@ def structured_social_links(value: Any) -> list[dict[str, str]]:
                 if not isinstance(raw, str):
                     continue
                 normalized = normalize_social_url(raw.strip())
-                if normalized:
-                    found[(normalized["platform"], normalized["url"])] = normalized
+                if not normalized:
+                    continue
+                quote = quote_for(raw.strip(), body, text_view="raw")
+                if quote:
+                    found[normalized["url"].casefold()] = quote
             for child in node.values():
                 walk(child)
         elif isinstance(node, list):
@@ -599,7 +825,7 @@ def structured_social_links(value: Any) -> list[dict[str, str]]:
                 walk(child)
 
     walk(value)
-    return sorted(found.values(), key=lambda item: (item["platform"], item["url"]))
+    return found
 
 
 def normalize_social_url(url: str) -> dict[str, str] | None:
@@ -635,6 +861,15 @@ def normalize_social_url(url: str) -> dict[str, str] | None:
         return None
     if platform == "x" and len(parts) != 1:
         return None
+    if str(os.environ.get("SIGNALPOST_SOCIAL_V2", "1")).strip() != "0":
+        if platform == "facebook" and any(part in {"posts", "permalink", "story", "stories", "videos"} for part in lowered[1:]):
+            return None
+        if platform == "instagram" and any(part in {"p", "reel", "reels", "stories", "explore"} for part in lowered[1:]):
+            return None
+        if platform == "linkedin" and any(part in {"post", "posts", "feed", "activity", "recent-activity"} for part in lowered[2:]):
+            return None
+        if platform == "tiktok" and any(part in {"video", "photo"} for part in lowered[1:]):
+            return None
     canonical_host = {
         "linkedin": "linkedin.com",
         "facebook": "facebook.com",
@@ -854,18 +1089,27 @@ def _fetch_secondary_page(
             return None, [], 2, len(raw), elapsed, f"Bot challenge response: {challenge}"
         page_soup = BeautifulSoup(page_html, "lxml")
         page_text = trafilatura.extract(page_html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or ""
+        raw_archive = archive_bytes(raw)
+        text_archive = archive_bytes(page_text.encode("utf-8")) if page_text else {"content_sha256": None, "archive_path": None}
         page = {
             "url": final_url,
             "title": page_soup.title.get_text(" ", strip=True)[:500] if page_soup.title else "",
             "main_text_excerpt": page_text[:5000],
             "identity_text_excerpt": _identity_text_excerpt(page_soup),
             "content_sha256": __import__("hashlib").sha256(raw).hexdigest(),
+            "archive_path": raw_archive.get("archive_path"),
+            "text_sha256": text_archive.get("content_sha256"),
+            "text_archive_path": text_archive.get("archive_path"),
+            "content_type": "text/html",
+            "http_status": 200,
         }
         # Keep only deterministic metadata needed by the site-facts layer.  The
         # raw HTML remains bounded to this function and is never emitted into a
         # profile, which keeps the cache/report compact.
         from ..site_facts import parse_html_metadata
         page.update(parse_html_metadata(page_html, final_url, soup=page_soup))
+        page["social_link_context"] = _social_link_context(final_url, page_soup)
+        page["social_link_quotes"] = _structured_social_quotes(page.get("json_ld") or [], page_html)
         page_social = [*_social_links(final_url, page_soup), *structured_social_links(page.get("json_ld") or [])]
         return page, list({(item["platform"], item["url"]): item for item in page_social}.values()), 2, len(raw), elapsed, None
     except Exception as exc:
@@ -1128,6 +1372,8 @@ def _fetch_website_once(
         soup = BeautifulSoup(html, "lxml")
         structured = extruct.extract(html, base_url=final_url, syntaxes=["json-ld", "microdata", "opengraph"])
         text = trafilatura.extract(html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or ""
+        raw_archive = archive_bytes(raw)
+        text_archive = archive_bytes(text.encode("utf-8")) if text else {"content_sha256": None, "archive_path": None}
         title = soup.title.get_text(" ", strip=True) if soup.title else ""
         description_tag = soup.select_one('meta[name="description"], meta[property="og:description"]')
         description = str(description_tag.get("content") or "").strip() if description_tag else ""
@@ -1144,12 +1390,19 @@ def _fetch_website_once(
             "structured_organisations": _jsonld_organisations(structured),
             "structured_identifiers": _jsonld_identity_values(structured),
             "content_sha256": __import__("hashlib").sha256(raw).hexdigest(),
+            "archive_path": raw_archive.get("archive_path"),
+            "text_sha256": text_archive.get("content_sha256"),
+            "text_archive_path": text_archive.get("archive_path"),
+            "content_type": content_type,
+            "http_status": 200,
             "extraction_state": _extraction_state(text, soup),
             "_declared_sitemaps": list(declared_sitemaps),
             "_priority_pages": [],
         }
         from ..site_facts import parse_html_metadata
         value.update(parse_html_metadata(html, final_url, soup=soup))
+        value["social_link_context"] = _social_link_context(final_url, soup)
+        value["social_link_quotes"] = _structured_social_quotes(structured, html)
         homepage_social = [*value["social_links"], *structured_social_links(structured)]
         value["social_links"] = list({(item["platform"], item["url"]): item for item in homepage_social}.values())
         pages = [{
@@ -1158,6 +1411,10 @@ def _fetch_website_once(
             "main_text_excerpt": text[:5000],
             "identity_text_excerpt": value["identity_text_excerpt"],
             "content_sha256": value["content_sha256"],
+            "archive_path": value.get("archive_path"),
+            "text_sha256": value.get("text_sha256"),
+            "text_archive_path": value.get("text_archive_path"),
+            "social_link_quotes": value.get("social_link_quotes") or {},
         }]
         social = value["social_links"]
         crawl_errors = []
@@ -1207,10 +1464,40 @@ def _fetch_website_once(
                 crawl_errors.append({"url": page_url, "error": page_error})
         value["pages"] = pages
         value["social_links"] = list({(item["platform"], item["url"]): item for item in social}.values())
+        value["social_link_context"] = [
+            context
+            for page in pages
+            for context in (page.get("social_link_context") or [])
+            if isinstance(context, dict)
+        ]
+        value["social_link_quotes"] = {
+            str(key): quote
+            for page in pages
+            for key, quote in (page.get("social_link_quotes") or {}).items()
+            if isinstance(quote, dict)
+        }
         value["crawl_errors"] = crawl_errors
         if max_secondary_pages <= 0:
             value["fetch_mode"] = "homepage_only"
+        website_quote = None
+        for exact in (title, value.get("description"), value.get("main_text_excerpt"), value.get("identity_text_excerpt")):
+            website_quote = quote_for(exact, html, text_view="raw")
+            if website_quote:
+                break
+        if website_quote is None and text:
+            for exact in (value.get("title"), value.get("description"), value.get("main_text_excerpt")):
+                website_quote = quote_for(exact, text, text_view="extracted_v1")
+                if website_quote:
+                    break
         record = evidence("website", "available", "registry_linked_company_website", final_url, value=value, note="Company-controlled claim layer; not an official registry fact", content_sha256=value["content_sha256"])
+        record.update({
+            "archive_path": value.get("archive_path"),
+            "text_sha256": value.get("text_sha256"),
+            "text_archive_path": value.get("text_archive_path"),
+            "quote": website_quote,
+        })
+        if website_quote:
+            record["claim_span"] = website_quote["exact"]
         if request_policy:
             request_policy.cache_homepage(normalized, record)
         return record, {"requests": requests, "bytes": bytes_received, "latencies_ms": page_latencies}

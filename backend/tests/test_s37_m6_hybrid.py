@@ -109,7 +109,7 @@ def _rich() -> dict:
 def test_hybrid_keeps_starter_core_and_passes_both_checkers() -> None:
     rich = _rich()
     hybrid = to_hybrid_envelope(rich)
-    starter = to_starter_envelope(rich)
+    starter = to_starter_envelope(rich, primary_families=False)
     shape = json.loads((batch.ROOT / "tests/fixtures/starter_shape.json").read_text(encoding="utf-8"))
 
     assert {key: hybrid[key] for key in starter} == starter

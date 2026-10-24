@@ -13,9 +13,15 @@ from typing import Any, Callable, Iterable
 from ..cache.universe import CACHE_SCHEMA_VERSION
 from ..core.identity import apply_website_identity_gate
 from ..registry.sampling import stratum
-from ..web.candidates import name_domain_variants, name_variant_slugs
+from ..web.candidates import (
+    NAME_DOMAIN_LIMIT,
+    name_candidate_refinements_enabled,
+    name_domain_variant_is_partial,
+    name_domain_variants,
+    name_variant_slugs,
+)
 from ..web.first_party import assess_first_party_ownership, assess_g4_ownership, detect_related_only_site
-from ..web.website import HostRequestPolicy, fetch_website, normalize_homepage, registered_domain, resolve_host
+from ..web.website import HostRequestPolicy, classify_company_site_fetch, fetch_website, normalize_homepage, registered_domain, resolve_host
 
 FREE_EMAIL_DOMAINS = {"gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com", "proton.me", "online.no"}
 HOST_EMAIL_DOMAINS = {"brreg.no", "nav.no", "altinn.no", "regnskap-norge.no"}
@@ -44,15 +50,25 @@ def candidate_domains(
     found: list[dict[str, str]] = []
     seen: set[str] = set()
 
-    def add(value: Any, source: str, related_only: bool = False) -> None:
+    def add(value: Any, source: str, related_only: bool = False, metadata: dict[str, Any] | None = None) -> None:
         normalized = normalize_homepage(str(value or ""))
         if not normalized:
             return
         domain = registered_domain(normalized)
         if not domain or domain in seen:
+            if domain in seen and metadata:
+                existing = next((item for item in found if item.get("domain") == domain), None)
+                if existing and metadata.get("wikidata_social_links"):
+                    existing["wikidata_social_links"] = metadata["wikidata_social_links"]
+                    existing["wikidata_proof"] = metadata.get("wikidata_proof")
             return
         seen.add(domain)
-        found.append({"url": normalized, "domain": domain, "source": source, "related_only": str(related_only).lower()})
+        candidate = {"url": normalized, "domain": domain, "source": source, "related_only": str(related_only).lower()}
+        if metadata:
+            for key in ("part_of_name", "wikidata_social_links", "wikidata_proof"):
+                if metadata.get(key):
+                    candidate[key] = metadata[key]
+        found.append(candidate)
 
     raw = record.get("raw") if isinstance(record.get("raw"), dict) else {}
     add(record.get("website") or raw.get("hjemmeside") or raw.get("Hjemmeside"), "registry_website")
@@ -77,18 +93,32 @@ def candidate_domains(
         add("https://" + str(email_domain), "nav_contact_email_domain")
     for item in record.get("_external_website_candidates") or []:
         if isinstance(item, dict):
-            add(item.get("url"), str(item.get("source") or "external_candidate"))
+            add(
+                item.get("url"),
+                str(item.get("source") or "external_candidate"),
+                metadata={
+                    "wikidata_social_links": item.get("wikidata_social_links"),
+                    "wikidata_proof": item.get("wikidata_proof"),
+                },
+            )
+    name_refinements = name_candidate_refinements_enabled()
+    name_candidates_added = 0
     for variant in name_domain_variants(record.get("name"), include_com=True):
+        if name_refinements and name_candidates_added >= NAME_DOMAIN_LIMIT:
+            break
+        before = len(found)
         if variant.endswith(".com"):
-            add("https://" + variant, "name_derived_distinctive_com")
+            add("https://" + variant, "name_derived_distinctive_com", metadata={"part_of_name": name_domain_variant_is_partial(record.get("name"), variant)})
         else:
-            add("https://" + variant + ".no", "name_derived_no")
+            add("https://" + variant + ".no", "name_derived_no", metadata={"part_of_name": name_domain_variant_is_partial(record.get("name"), variant)})
+        if len(found) > before:
+            name_candidates_added += 1
     if include_name_variants:
         added_variants = 0
         for variant in name_variant_slugs(record.get("name")):
             before = len(found)
             hostname = variant if variant.endswith(".com") else variant + ".no"
-            add("https://" + hostname, "name_variant")
+            add("https://" + hostname, "name_variant", metadata={"part_of_name": name_domain_variant_is_partial(record.get("name"), variant)})
             if len(found) > before:
                 added_variants += 1
             if added_variants >= 2:
@@ -177,6 +207,20 @@ def pre_resolve_domains(
 
 def _is_name_derived_source(source: Any) -> bool:
     return str(source or "").startswith("name_derived") or str(source or "") == "name_variant"
+
+
+def _part_name_proof(identity: dict[str, Any], first_party: dict[str, Any], g4: dict[str, Any]) -> bool:
+    """Require full-name or registry-contact proof for a partial name guess."""
+    identity_assessment = (identity.get("value") or {}).get("identity_assessment") or {}
+    g4_signals = g4.get("g4_signals") or {}
+    signals = first_party.get("signals") or {}
+    full_name = bool(
+        g4_signals.get("legal_name_all_tokens")
+        or (g4_signals.get("registry_declared") or {}).get("full_name_phrase")
+        or (identity_assessment.get("status") == "exact" and float(identity_assessment.get("score") or 0.0) >= 0.95)
+    )
+    registry_contact = bool(signals.get("phone_match") or signals.get("registry_email_domain_match"))
+    return full_name or registry_contact
 
 
 def _candidate_failure_reason(candidate: dict[str, Any]) -> str | None:
@@ -368,6 +412,7 @@ def process_record(
     source_request_totals: Counter[str] = Counter()
     source_candidate_counts: Counter[str] = Counter()
     source_generated_counts: Counter[str] = Counter()
+    site_fetch_attempts: list[dict[str, Any]] = []
     name_derived_homepage_only = 0
     enrichment_attempted = 0
     enrichment_failed = 0
@@ -481,6 +526,11 @@ def process_record(
                     failure_kind = "timeout" if isinstance(exc, TimeoutError) else "connect"
                     prefetched[url] = ({"status": "failed", "note": f"candidate fetch failed: {type(exc).__name__}"}, {"requests": 0, "bytes": 0, "failure_kind": failure_kind, "homepage_timed_out": bool(isinstance(exc, TimeoutError) and (str(candidate.get("source") or "").startswith("name_derived") or candidate.get("source") == "name_variant"))})
             evidence, metrics = prefetched[url]
+            site_fetch_attempts.append({
+                "url": url,
+                "outcome": classify_company_site_fetch(evidence, metrics),
+                "error": str(metrics.get("error") or evidence.get("note") or "") or None,
+            })
             requests += int(metrics.get("requests") or 0)
             bytes_received += int(metrics.get("bytes") or 0)
             source_times[candidate["source"]] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -515,6 +565,11 @@ def process_record(
                     )
                 except Exception as exc:  # noqa: BLE001 - retain the lean publication
                     enriched, enrichment_metrics = {"status": "failed", "source_url": url, "value": {}}, {"requests": 0, "failure_kind": "connect", "error": type(exc).__name__}
+                site_fetch_attempts.append({
+                    "url": url,
+                    "outcome": classify_company_site_fetch(enriched, enrichment_metrics),
+                    "error": str(enrichment_metrics.get("error") or enriched.get("note") or "") or None,
+                })
                 enrichment_requests = int(enrichment_metrics.get("requests") or 0)
                 requests += enrichment_requests
                 bytes_received += int(enrichment_metrics.get("bytes") or 0)
@@ -530,7 +585,21 @@ def process_record(
                     value.setdefault("crawl_errors", []).append({"error": "enrichment_failed", "detail": str(enrichment_metrics.get("error") or enrichment_metrics.get("failure_kind") or "unavailable")})
             source_request_totals[candidate["source"]] += int(metrics.get("requests") or 0) + enrichment_requests
             failure_class = metrics.get("failure_class") or metrics.get("retry_failure_class") or candidate.get("failure_class")
-            candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "final_url": (identity.get("value") or {}).get("final_url") or identity.get("source_url"), "page_title": (identity.get("value") or {}).get("title"), "website_status": identity.get("status"), "status_code": metrics.get("status_code"), "block_reason": identity.get("note") if identity.get("status") == "blocked" else None, "failure_kind": metrics.get("failure_kind"), "failure_class": failure_class, "homepage_timed_out": bool(metrics.get("homepage_timed_out")), "fetch_mode": "homepage_only" if name_derived else "full", "identity": (identity.get("value") or {}).get("identity_assessment"), "first_party": assessment, "g4": g4_assessment, "would_publish_name_postcode": bool(g4_assessment.get("would_publish_name_postcode")), "would_publish_registry_floor": bool(g4_assessment.get("would_publish_registry_floor")), "related_only": related})
+            part_name_proof = not candidate.get("part_of_name") or _part_name_proof(identity, assessment, g4_assessment)
+            if candidate.get("part_of_name") and not part_name_proof:
+                assessment = {
+                    **assessment,
+                    "publishable": False,
+                    "status": "insufficient_evidence",
+                    "reasons": [*(assessment.get("reasons") or []), "part-of-name domain lacks full legal-name or registry phone/email proof"],
+                }
+                g4_assessment = {
+                    **g4_assessment,
+                    "publishable": False,
+                    "rule": None,
+                    "reasons": [*(g4_assessment.get("reasons") or []), "part-of-name domain lacks full legal-name or registry phone/email proof"],
+                }
+            candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "final_url": (identity.get("value") or {}).get("final_url") or identity.get("source_url"), "page_title": (identity.get("value") or {}).get("title"), "website_status": identity.get("status"), "status_code": metrics.get("status_code"), "block_reason": identity.get("note") if identity.get("status") == "blocked" else None, "failure_kind": metrics.get("failure_kind"), "failure_class": failure_class, "homepage_timed_out": bool(metrics.get("homepage_timed_out")), "fetch_attempted": True, "fetch_outcome": classify_company_site_fetch(evidence, metrics), "fetch_mode": "homepage_only" if name_derived else "full", "identity": (identity.get("value") or {}).get("identity_assessment"), "first_party": assessment, "g4": g4_assessment, "would_publish_name_postcode": bool(g4_assessment.get("would_publish_name_postcode")), "would_publish_registry_floor": bool(g4_assessment.get("would_publish_registry_floor")), "related_only": related, "part_of_name": bool(candidate.get("part_of_name")), "part_name_proof": part_name_proof, "wikidata_social_links": candidate.get("wikidata_social_links") or [], "wikidata_proof": candidate.get("wikidata_proof")})
             if identity.get("status") == "blocked":
                 state = "blocked"
             elif identity.get("status") in {"failed", "source_error"}:
@@ -607,7 +676,7 @@ def process_record(
         source: round(float(total) / max(1, source_candidate_counts[source]), 3)
         for source, total in sorted(source_request_totals.items())
     }
-    return {"cache_schema": CACHE_SCHEMA_VERSION, "organisation_number": org, "name": record.get("name"), "municipality": record.get("municipality"), "employees": record.get("employees"), "stratum": record_stratum, "built_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "candidate_domains": candidates, "candidates": candidate_results, "website": {"evidence": website_record, "identity_gate": gate_record, "first_party_gate": first_party} if website_record else {}, "website_g4": {"evidence": website_g4_record, "identity_gate": (website_g4_record or {}).get("value", {}).get("identity_assessment"), "first_party_gate": g4_gate_record} if website_g4_record else {}, "claims": claims, "states": {"official_website": website_state, "official_website_g4": website_g4_state, "social_profiles": social_state, "contact": contact_state, "nav_jobs": nav_state}, "nav_jobs": nav or {}, "source_retrieval_times": source_times, "metrics": {"requests": requests, "bytes": bytes_received, "elapsed_ms": int((time.monotonic() - started) * 1000), "name_derived_homepage_only": name_derived_homepage_only, "enrichment_attempted": enrichment_attempted, "enrichment_failed": enrichment_failed, "failed_to_not_available_by_reason": dict(failed_to_not_available_by_reason), "requests_by_source": dict(source_request_totals), "candidate_counts_by_source": dict(source_candidate_counts), "generated_candidate_counts_by_source": dict(source_generated_counts), "mean_requests_per_candidate_by_source": mean_requests}, "source_yield": dict(source_yield), "source_yield_detail": {source: dict(counts) for source, counts in source_yield_detail.items()}}
+    return {"cache_schema": CACHE_SCHEMA_VERSION, "organisation_number": org, "name": record.get("name"), "municipality": record.get("municipality"), "employees": record.get("employees"), "stratum": record_stratum, "built_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "candidate_domains": candidates, "candidates": candidate_results, "website": {"evidence": website_record, "identity_gate": gate_record, "first_party_gate": first_party} if website_record else {}, "website_g4": {"evidence": website_g4_record, "identity_gate": (website_g4_record or {}).get("value", {}).get("identity_assessment"), "first_party_gate": g4_gate_record} if website_g4_record else {}, "claims": claims, "states": {"official_website": website_state, "official_website_g4": website_g4_state, "social_profiles": social_state, "contact": contact_state, "nav_jobs": nav_state}, "nav_jobs": nav or {}, "source_retrieval_times": source_times, "metrics": {"requests": requests, "bytes": bytes_received, "elapsed_ms": int((time.monotonic() - started) * 1000), "name_derived_homepage_only": name_derived_homepage_only, "enrichment_attempted": enrichment_attempted, "enrichment_failed": enrichment_failed, "failed_to_not_available_by_reason": dict(failed_to_not_available_by_reason), "requests_by_source": dict(source_request_totals), "candidate_counts_by_source": dict(source_candidate_counts), "generated_candidate_counts_by_source": dict(source_generated_counts), "mean_requests_per_candidate_by_source": mean_requests, "site_fetch_attempts": site_fetch_attempts}, "source_yield": dict(source_yield), "source_yield_detail": {source: dict(counts) for source, counts in source_yield_detail.items()}}
 
 
 def discover_profile(profile: dict[str, Any], *, gate: str = "g4", timeout: float = 12.0, request_policy: HostRequestPolicy | None = None, nav_index: dict[str, dict[str, Any]] | None = None, resolved_domains: dict[str, Any] | None = None, max_seconds: float | None = None, resolution_overrides: dict[str, Any] | None = None, allow_name_postcode: bool = True, allow_registry_floor: bool = True, include_name_variants: bool = False) -> dict[str, Any]:

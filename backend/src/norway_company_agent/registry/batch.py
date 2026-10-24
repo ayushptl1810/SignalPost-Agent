@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..core.evidence import evidence, infer_extraction_method, utc_now
+from ..core.evidence_archive import archive_bytes, quote_for, quote_from_json
 from .contract import ALLOWED_AVAILABILITY, SCORED_EXTERNAL_FIELDS, build_contract_sections
 from .official import BRREG_ENTITY, accounting_obligation_assessment, normalize_entity
-from ..core.http import FetchResult, fetch_json
-from .sampling import iter_bulk
+from ..core.http import FetchResult, fetch_json, fetch_result_text
+from .sampling import file_sha256, iter_bulk
 from ..site_facts import parse_date, parse_datetime, suppress_unverified_site_facts
 from ..web.website import registered_domain
 
@@ -42,6 +43,7 @@ STARTER_MODULES = (
     "locations",
     "website",
 )
+PRIMARY_FAMILY_MODULES = ("social_profile", "dated_news", "hiring")
 STARTER_ENVELOPE_KEYS = (
     "run_id",
     "organisation_number",
@@ -95,6 +97,13 @@ STARTER_EVIDENCE_KEYS = (
     "content_sha256",
     "source_row_key",
     "effective_at",
+)
+PRIMARY_EVIDENCE_EXTRA_KEYS = (
+    "quote",
+    "claim_span",
+    "archive_path",
+    "text_sha256",
+    "text_archive_path",
 )
 STARTER_WEBSITE_VALUE_KEYS = (
     "requested_url",
@@ -157,11 +166,197 @@ def _starter_website_value(value: Any, fallback_content_sha256: Any = None) -> d
     return projected
 
 
+def _primary_claims(envelope: dict[str, Any], field: str) -> list[dict[str, Any]]:
+    return [
+        claim
+        for claim in envelope.get("claims") or []
+        if isinstance(claim, dict) and claim.get("field") == field
+    ]
+
+
+def _primary_evidence_by_id(envelope: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {
+        str(row.get("id")): row
+        for row in envelope.get("evidence") or []
+        if isinstance(row, dict) and row.get("id")
+    }
+
+
+def _primary_social_url(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    return text
+
+
+def _primary_family_source(profile: dict[str, Any], field: str) -> dict[str, Any]:
+    evidence = profile.get("evidence") if isinstance(profile.get("evidence"), dict) else {}
+    source_field = {"social_profile": "website", "dated_news": "public_activity", "hiring": "hiring"}.get(field, field)
+    value = evidence.get(source_field)
+    return value if isinstance(value, dict) else {}
+
+
+def _primary_family_projection(envelope: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Project rich family claims into additive starter-profile blocks."""
+    profile = envelope.get("profile") if isinstance(envelope.get("profile"), dict) else {}
+    evidence_by_id = _primary_evidence_by_id(envelope)
+    blocks: dict[str, dict[str, Any]] = {}
+
+    def proof_for(claim: dict[str, Any]) -> dict[str, Any]:
+        for reference in claim.get("evidence_ids") or []:
+            row = evidence_by_id.get(str(reference))
+            if row:
+                return row
+        return {}
+
+    def base_block(field: str, value: Any) -> dict[str, Any]:
+        claim_field = {"hiring": "hiring_signal"}.get(field, field)
+        claims = _primary_claims(envelope, claim_field)
+        available = [claim for claim in claims if claim.get("availability") == "available" and claim.get("value") is not None]
+        source = _primary_family_source(profile, field)
+        proof = proof_for(available[0]) if available else {}
+        status = "available" if available else str(source.get("status") or "not_available")
+        if status == "not_found":
+            status = "not_available"
+        if status in {"source_error", "failed"}:
+            status = "failed"
+        if status in {"blocked_robots", "blocked_policy", "blocked"}:
+            status = "blocked"
+        evidence_ids: list[str] = []
+        for claim in available:
+            for reference in claim.get("evidence_ids") or []:
+                if reference not in evidence_ids:
+                    evidence_ids.append(reference)
+        source_row = proof or source
+        result = {
+            "field": field,
+            "state": status,
+            "status": status,
+            "source_type": source_row.get("source_type") or source_row.get("source_class") or "company_owned",
+            "source_class": source_row.get("source_class") or source_row.get("source_type") or "company_owned",
+            "source_url": source_row.get("source_url") or None,
+            "retrieved_at": source_row.get("retrieved_at") or None,
+            "value": value if available else None,
+            "content_sha256": source_row.get("content_sha256") or None,
+            "evidence_ids": evidence_ids,
+            "detail_state": (available[0].get("detail_state") if available else source.get("status")) or status,
+        }
+        if source_row.get("quote") is not None:
+            result["quote"] = deepcopy(source_row["quote"])
+        if isinstance(source_row.get("quote"), dict) and source_row["quote"].get("exact"):
+            # A primary claim span is the same literal receipt as its quote;
+            # do not carry a legacy/fallback span without the receipt that
+            # makes it checkable.
+            result["claim_span"] = source_row["quote"]["exact"]
+        for key in ("text_sha256", "archive_path", "text_archive_path", "hash_basis"):
+            if source_row.get(key) is not None:
+                result[key] = source_row[key]
+        if not available:
+            note = next((str(claim.get("note")) for claim in claims if claim.get("note")), None) or source.get("note")
+            if note:
+                result["note"] = note
+        return result
+
+    social_profiles: list[dict[str, Any]] = []
+    for claim in _primary_claims(envelope, "social_profile"):
+        if claim.get("availability") != "available" or claim.get("value") in (None, ""):
+            continue
+        url = _primary_social_url(claim.get("value"))
+        if not url or any(item["url"].casefold() == url.casefold() for item in social_profiles):
+            continue
+        proof = proof_for(claim)
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").casefold().removeprefix("www.")
+        platform = str(claim.get("match_key") or host).split(".", 1)[0]
+        social_profiles.append({
+            "platform": platform,
+            "url": url,
+            "found_on_url": proof.get("source_url") or None,
+            "match_basis": claim.get("match_basis") or "verified_company_site_link",
+        })
+
+    news_items: list[dict[str, Any]] = []
+    for claim in _primary_claims(envelope, "dated_news"):
+        if claim.get("availability") != "available":
+            continue
+        details = claim.get("value_details") if isinstance(claim.get("value_details"), dict) else {}
+        proof = proof_for(claim)
+        title = details.get("title") or str(claim.get("value") or "").rsplit(" (", 1)[0]
+        url = details.get("url") or proof.get("source_url")
+        published_at = details.get("published_at") or proof.get("effective_at")
+        if not title or not url or not published_at:
+            continue
+        news_items.append({
+            "title": title,
+            "url": url,
+            "published_at": published_at,
+            "source_url": proof.get("source_url") or url,
+        })
+    news_items.sort(key=lambda item: str(item.get("published_at") or ""), reverse=True)
+    news_items = news_items[:20]
+
+    careers_url: str | None = None
+    postings: list[dict[str, Any]] = []
+    nav_ads: list[dict[str, Any]] = []
+    for claim in _primary_claims(envelope, "hiring_signal"):
+        if claim.get("availability") != "available":
+            continue
+        details = claim.get("value_details") if isinstance(claim.get("value_details"), dict) else {}
+        proof = proof_for(claim)
+        if details.get("kind") == "careers_page":
+            careers_url = careers_url or str(claim.get("value") or "")
+            continue
+        item = {
+            "title": details.get("title") or str(claim.get("value") or ""),
+            "url": claim.get("value"),
+            "published_at": proof.get("effective_at") or None,
+        }
+        source_class = str(proof.get("source_class") or "").casefold()
+        (nav_ads if "nav" in source_class else postings).append(item)
+
+    hiring_value = {"careers_url": careers_url, "postings": postings, "nav_ads": nav_ads}
+    blocks["social_profile"] = base_block("social_profile", {"profiles": social_profiles})
+    blocks["dated_news"] = base_block("dated_news", {"items": news_items})
+    blocks["hiring"] = base_block("hiring", hiring_value)
+
+    website = _primary_family_source(profile, "social_profile")
+    website_value = website.get("value") if isinstance(website.get("value"), dict) else {}
+    website_url = website_value.get("final_url") if website.get("status") == "available" else None
+    signals = {
+        "website_url": website_url,
+        "social_urls": [item["url"] for item in social_profiles],
+        "news_items": news_items,
+        "hiring_url": careers_url,
+    }
+    return blocks, signals
+
+
+def _merge_primary_social_links(website_value: Any, profiles: list[dict[str, Any]]) -> None:
+    if not isinstance(website_value, dict):
+        return
+    for key in ("social_links", "discovered_social_links"):
+        values = website_value.get(key)
+        if not isinstance(values, list):
+            values = []
+            website_value[key] = values
+        existing = {str(item.get("url") or "").casefold() for item in values if isinstance(item, dict)}
+        for profile in profiles:
+            url = str(profile.get("url") or "")
+            if not url or url.casefold() in existing:
+                continue
+            values.append({"platform": profile.get("platform"), "url": url})
+            existing.add(url.casefold())
+
+
 def _starter_evidence_record(
     module: str,
     record: dict[str, Any] | None,
     *,
     completed_at: str,
+    proof: dict[str, Any] | None = None,
+    primary_quotes: bool = True,
 ) -> dict[str, Any]:
     source = record if isinstance(record, dict) else {}
     projected = {
@@ -170,18 +365,81 @@ def _starter_evidence_record(
     }
     projected["field"] = projected["field"] or module
     projected["retrieved_at"] = projected["retrieved_at"] or completed_at
-    if module == "website":
+    if str(projected.get("status") or "") != "available":
+        # The starter uses null for an unavailable evidence value. Keep its
+        # historical status vocabulary unchanged, but never expose an empty
+        # container as if it were a value.
+        projected["value"] = None
+    elif module == "website":
         projected["value"] = _starter_website_value(projected["value"], projected["content_sha256"])
         # The starter does not require this receipt field, but SignalPost's
         # primary output does for every published website row. Keep it as an
         # additive path so the original starter fields remain byte-compatible.
-        projected["extraction_method"] = source.get("extraction_method") or infer_extraction_method(
-            str(projected.get("source_type") or ""), field=str(projected.get("field") or module)
-        )
+        if primary_quotes:
+            projected["extraction_method"] = source.get("extraction_method") or infer_extraction_method(
+                str(projected.get("source_type") or ""), field=str(projected.get("field") or module)
+            )
+    if str(projected.get("status") or "") == "available" and primary_quotes:
+        # The starter key set remains unchanged. These additive receipt fields
+        # mirror the rich sidecar's row so primary consumers can check the same
+        # archived body rather than a second, synthetic citation.
+        for key in PRIMARY_EVIDENCE_EXTRA_KEYS:
+            value = (proof or {}).get(key)
+            if value is None:
+                value = source.get(key)
+            if value is not None:
+                projected[key] = deepcopy(value)
+        quote = projected.get("quote")
+        if isinstance(quote, dict) and quote.get("exact"):
+            projected["claim_span"] = str(quote["exact"])
     return projected
 
 
-def to_starter_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+_PRIMARY_MODULE_CLAIM_FIELDS = {
+    "registry": ("legal_identity",),
+    "registry_live": ("legal_identity",),
+    "financials": ("latest_annual_accounts", "accounts_history"),
+    "roles": ("leadership",),
+    "group": ("group_links",),
+    "locations": ("registered_workplaces",),
+    "website": ("official_website", "public_brand", "company_profiles"),
+}
+
+
+def _primary_module_proof(envelope: dict[str, Any], module: str, record: dict[str, Any] | None) -> dict[str, Any]:
+    """Find a sidecar receipt for a primary module without changing its value."""
+    source = record if isinstance(record, dict) else {}
+    rows = _primary_evidence_by_id(envelope)
+    candidates: list[dict[str, Any]] = []
+    for field in _PRIMARY_MODULE_CLAIM_FIELDS.get(module, ()):
+        for claim in _primary_claims(envelope, field):
+            for reference in claim.get("evidence_ids") or []:
+                row = rows.get(str(reference))
+                if row:
+                    candidates.append(row)
+    if not candidates:
+        return {}
+
+    source_url = str(source.get("source_url") or "")
+    source_hash = str(source.get("content_sha256") or "")
+
+    def score(row: dict[str, Any]) -> tuple[int, int, int, int]:
+        return (
+            int(bool(row.get("quote"))) * 8,
+            int(str(row.get("source_url") or "") == source_url) * 4,
+            int(str(row.get("content_sha256") or "") == source_hash) * 2,
+            int(bool(row.get("archive_path") or row.get("text_archive_path"))),
+        )
+
+    return max(candidates, key=score)
+
+
+def to_starter_envelope(
+    envelope: dict[str, Any],
+    *,
+    primary_families: bool = True,
+    primary_quotes: bool = True,
+) -> dict[str, Any]:
     """Project a rich terminal envelope to the starter kit's exact public shape."""
     source = envelope if isinstance(envelope, dict) else {}
     profile_source = source.get("profile") if isinstance(source.get("profile"), dict) else {}
@@ -205,9 +463,23 @@ def to_starter_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         if key != "evidence"
     }
     profile["evidence"] = {
-        module: _starter_evidence_record(module, evidence_source.get(module), completed_at=completed_at)
+        module: _starter_evidence_record(
+            module,
+            evidence_source.get(module),
+            completed_at=completed_at,
+            proof=_primary_module_proof(source, module, evidence_source.get(module)),
+            primary_quotes=primary_quotes,
+        )
         for module in STARTER_MODULES
     }
+    if primary_families:
+        family_blocks, signals = _primary_family_projection(source)
+        website_record = profile["evidence"].get("website") or {}
+        website_value = website_record.get("value")
+        social_value = family_blocks["social_profile"].get("value") or {}
+        _merge_primary_social_links(website_value, social_value.get("profiles") or [])
+        profile["evidence"].update(family_blocks)
+        profile["signals"] = signals
     return {
         "run_id": deepcopy(source.get("run_id")),
         "organisation_number": deepcopy(source.get("organisation_number")),
@@ -217,6 +489,22 @@ def to_starter_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         "modules": modules,
         "profile": profile,
     }
+
+
+def _mapped_availability(record: dict[str, Any] | None) -> str:
+    """Map internal evidence states without changing starter state fields."""
+    status = str((record or {}).get("status") or "")
+    if status == "available":
+        return "available"
+    if status in {"not_found", "not_available", "not_fetched", "not_checked"}:
+        return "not_available"
+    if status == "blocked" or status in {"blocked_robots", "blocked_policy"}:
+        return "blocked"
+    if status == "not_applicable":
+        return "not_applicable"
+    if status == "ambiguous":
+        return "ambiguous"
+    return "failed"
 
 
 _HYBRID_EVIDENCE_KEYS = (
@@ -517,7 +805,7 @@ def _hybrid_snapshots(evidence_rows: list[dict[str, Any]]) -> list[dict[str, Any
 def to_hybrid_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
     """Add the S37 atomic contract without changing the starter projection."""
     source = envelope if isinstance(envelope, dict) else {}
-    result = to_starter_envelope(source)
+    result = to_starter_envelope(source, primary_families=False)
     evidence_rows, aliases = _hybrid_evidence_rows(source)
     claims = _hybrid_atomic_claims(source, evidence_rows, aliases)
     availability_counts: Counter[str] = Counter(str(item.get("availability") or "not_checked") for item in claims)
@@ -787,8 +1075,11 @@ def _profile_from_live_registry_result(org: str, result: FetchResult) -> dict[st
         content_sha256=result.content_sha256,
         source_row_key=org,
     )
-    if result.raw_body:
-        registry["claim_span"] = result.raw_body[:1000]
+    raw_body = fetch_result_text(result)
+    if raw_body:
+        registry["quote"] = quote_from_json(result.body, raw_body)
+        if registry["quote"]:
+            registry["claim_span"] = registry["quote"]["exact"]
     profile["evidence"] = {"registry": registry, "accounting_obligation": accounting_obligation_assessment(profile)}
     return profile
 
@@ -853,17 +1144,24 @@ def read_organisation_numbers(path: str | Path) -> list[str]:
 def profiles_from_bulk(path: str | Path, organisation_numbers: Iterable[str], *, allow_missing: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     requested = list(organisation_numbers)
     wanted = set(requested)
-    snapshot_sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    snapshot_sha256 = file_sha256(path)
     retrieved_at = utc_now()
     found: dict[str, dict[str, Any]] = {}
     scanned = 0
-    for profile in iter_bulk(path):
+    for profile in iter_bulk(
+        path,
+        include_source_bytes=True,
+        requested_organisation_numbers=wanted,
+    ):
         scanned += 1
         org = profile["organisation_number"]
         if org not in wanted:
             continue
         raw = profile.get("raw", {})
         profile["raw"] = raw
+        row_bytes = profile.pop("_source_row_bytes", None)
+        row_archive = archive_bytes(row_bytes) if row_bytes else {}
+        row_quote = quote_for(profile.get("name"), row_bytes.decode("utf-8", errors="replace"), text_view="raw") if row_bytes else None
         profile["evidence"] = {
             "registry": evidence(
                 "registry",
@@ -872,11 +1170,17 @@ def profiles_from_bulk(path: str | Path, organisation_numbers: Iterable[str], *,
                 "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv",
                 value=raw,
                 retrieved_at=retrieved_at,
-                content_sha256=snapshot_sha256,
+                content_sha256=row_archive.get("content_sha256") or snapshot_sha256,
                 source_row_key=org,
             ),
             "accounting_obligation": accounting_obligation_assessment(profile),
         }
+        if row_quote:
+            profile["evidence"]["registry"].update({
+                "quote": row_quote,
+                "claim_span": row_quote["exact"],
+                "archive_path": row_archive.get("archive_path"),
+            })
         found[org] = profile
         if len(found) == len(wanted):
             break
@@ -938,10 +1242,16 @@ def terminal_envelope(
     module_states = {}
     for module in modules:
         record = profile.get("evidence", {}).get(module)
+        detail_state = evidence_terminal_state(record)
         module_states[module] = {
-            "state": evidence_terminal_state(record),
+            # `state` is part of the starter contract and intentionally keeps
+            # its historical values. Rich output carries the mapped state
+            # beside it for consumers using the harness vocabulary.
+            "state": detail_state,
             "retry_count": int((record or {}).get("retry_count") or 0),
             "final_timestamp": (record or {}).get("retrieved_at") or completed_at,
+            "availability": _mapped_availability(record),
+            "detail_state": detail_state,
         }
     if profile.get("input_error"):
         entity_state = "submission_error"
@@ -949,8 +1259,9 @@ def terminal_envelope(
         entity_state = "source_error"
     else:
         entity_state = "submission_error" if any(item["state"] == "submission_error" for item in module_states.values()) else "complete"
+    output_profile = deepcopy(profile)
     try:
-        contract = build_contract_sections(profile, run_id=run_id, started_at=started_at, completed_at=completed_at)
+        contract = build_contract_sections(output_profile, run_id=run_id, started_at=started_at, completed_at=completed_at)
     except Exception as exc:  # noqa: BLE001 - one odd profile must never lose the batch
         contract = {
             "run": {"run_id": run_id, "started_at": started_at, "completed_at": completed_at, "terminal_status": "source_error"},
@@ -973,6 +1284,9 @@ def terminal_envelope(
     if profile.get("_missing_registry"):
         unknown_areas.extend(MISSING_REGISTRY_UNKNOWN_FIELDS)
     contract["unknown_areas"] = sorted(set(unknown_areas))
+    for record in (output_profile.get("evidence") or {}).values():
+        if isinstance(record, dict) and str(record.get("status") or "") != "available":
+            record["value"] = None
     return {
         "run_id": run_id,
         "organisation_number": profile["organisation_number"],
@@ -980,7 +1294,7 @@ def terminal_envelope(
         "started_at": started_at,
         "completed_at": completed_at,
         "modules": module_states,
-        "profile": profile,
+        "profile": output_profile,
         **contract,
     }
 
@@ -1008,6 +1322,11 @@ def validate_envelopes(envelopes: list[dict[str, Any]], expected_count: int) -> 
             refs = claim.get("evidence_ids") or []
             if claim.get("availability") not in ALLOWED_AVAILABILITY:
                 contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": claim.get("field"), "kind": "invalid_availability"})
+            if claim.get("availability") not in {"available", "ambiguous"}:
+                if claim.get("value") is not None:
+                    contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": claim.get("field"), "kind": "non_available_value_not_null"})
+                if claim.get("evidence_ids"):
+                    contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": claim.get("field"), "kind": "non_available_evidence_refs"})
             if any(ref not in evidence_by_id for ref in refs):
                 contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": claim.get("field"), "kind": "unknown_evidence_id"})
             if claim.get("availability") == "available" and not refs:

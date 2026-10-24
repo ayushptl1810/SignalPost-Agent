@@ -45,10 +45,20 @@ Useful flags and environment overrides:
 | `--candidate-fagfolkguiden` | — | Opt into the candidate-only source |
 | — | `SIGNALPOST_REGISTRY_LIVE_FALLBACK=0` | Disable live Brreg fallback |
 | — | `SIGNALPOST_THIRD_PARTY_NEWS=1` | Enable approved third-party dated news (default off; `0` is a no-op) |
+| — | `SIGNALPOST_PRIMARY_FAMILIES=0` | Disable additive primary social/news/hiring blocks |
+| — | `SIGNALPOST_CAREERS_URL=0` | Disable bounded careers-page URL probes |
+| — | `SIGNALPOST_SOCIAL_V2=0` | Restore legacy social-link normalization and provenance |
+| — | `SIGNALPOST_NEWS_V2=0` | Restore legacy sitemap activity nomination |
+| — | `SIGNALPOST_REACHABILITY_PROBE=0` | Disable the warn-only fixed-host reachability probe |
+| — | `SIGNALPOST_NAME_CANDIDATES=0` | Disable bounded name-derived candidate refinements |
+| — | `SIGNALPOST_WIKIDATA_CACHE=0` | Disable the declared Wikidata candidate cache |
+| — | `SIGNALPOST_EVIDENCE_ARCHIVE=0` | Disable local evidence-body archiving |
+| — | `SIGNALPOST_EVIDENCE_DIR=PATH` | Select the evidence archive directory |
 
 The default command is keyless and costs `$0`. Every published fact carries a
-source URL, retrieval time, content hash, and claim span when the full contract
-has enough evidence to verify it. Missing evidence remains explicit.
+source URL, retrieval time, content hash, and a checkable verbatim quote when
+the full contract has enough evidence to verify it; the fetched body is archived
+locally for inspection. Missing evidence remains explicit and empty.
 
 To rebuild a viewer from a full envelope JSONL:
 

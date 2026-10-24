@@ -33,7 +33,7 @@ from norway_company_agent.core.identity import apply_website_identity_gate  # no
 from norway_company_agent.discovery import discover_profile, enforce_domain_uniqueness  # noqa: E402
 from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, _failed_to_not_available_reason  # noqa: E402
 from norway_company_agent.external.nav_jobs import FEED_SOURCE_URL, LIVE_DETAIL_TIMEOUT, MAX_LIVE_ADS_PER_COMPANY, NavFeedClient, collect as collect_nav_jobs, load_index  # noqa: E402
-from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file  # noqa: E402
+from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file, load_wikidata_cache  # noqa: E402
 from norway_company_agent.registry.official import BRREG_ENTITY, fetch_official_modules  # noqa: E402
 from norway_company_agent.web.first_party import assess_first_party_ownership, shared_registry_phone_counts  # noqa: E402
 from norway_company_agent.web.first_party import _name_postcode_domain_matches_legal_name, assess_g4_ownership  # noqa: E402
@@ -42,8 +42,8 @@ from norway_company_agent.external.third_party_news import attach_third_party_ne
 from norway_company_agent.search.providers import ProviderError, SerperSearchProvider  # noqa: E402
 from norway_company_agent.search.optional import OptionalSearchPool  # noqa: E402
 from norway_company_agent.web.discovery import choose_search_candidates  # noqa: E402
-from norway_company_agent.web.website import HostRequestPolicy, NetworkPreflightError, ResolutionFailureBreaker, fetch_website, network_failure_class, network_preflight, registered_domain, resolve_host  # noqa: E402
-from scripts.demo.build_report import build_report  # noqa: E402
+from norway_company_agent.web.website import CompanySiteEgressBreaker, HostRequestPolicy, NetworkPreflightError, fetch_website, network_failure_class, network_preflight, normalize_social_url, registered_domain, resolve_host  # noqa: E402
+from scripts.demo.build_report import build_report_path  # noqa: E402
 
 PHASE_NAMES = ("discovery", "activity", "hiring", "brief", "dns", "fetch", "parse")
 DEFAULT_RUN_BUDGET_SECONDS = 1500.0
@@ -126,6 +126,18 @@ def resolve_envelope_shape(flag_value: str | None, env: Mapping[str, str] | None
     if shape not in {"starter", "full", "hybrid"}:
         raise ValueError("SIGNALPOST_ENVELOPE_SHAPE/--envelope-shape must be 'starter', 'full', or 'hybrid'")
     return shape
+
+
+def resolve_primary_families_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Keep the additive family blocks on unless explicitly disabled."""
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_PRIMARY_FAMILIES", "1")).strip() != "0"
+
+
+def resolve_primary_quotes_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Keep primary evidence receipts on unless explicitly disabled."""
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_PRIMARY_QUOTES", "1")).strip() != "0"
 
 
 def resolve_name_variants_enabled(flag: bool, env: Mapping[str, str] | None = None) -> bool:
@@ -898,11 +910,15 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     with temporary.open("w", encoding="utf-8") as handle:
         for row in rows:
-            # Escape U+2028/U+2029 as well as ordinary non-ASCII so a JSON
-            # string can never be split by text tools treating line separators
-            # as JSONL boundaries.
-            handle.write(json.dumps(row, ensure_ascii=True, separators=(",", ":")) + "\n")
+            _write_jsonl_row(handle, row)
     os.replace(temporary, path)
+
+
+def _write_jsonl_row(handle: Any, row: dict[str, Any]) -> None:
+    """Write one deterministic JSONL row without retaining a batch list."""
+    # Escape U+2028/U+2029 as well as ordinary non-ASCII so a JSON string can
+    # never be split by text tools treating line separators as JSONL boundaries.
+    handle.write(json.dumps(row, ensure_ascii=True, separators=(",", ":")) + "\n")
 
 
 def full_envelope_path(path: Path) -> Path:
@@ -910,7 +926,14 @@ def full_envelope_path(path: Path) -> Path:
     return path.with_name(f"{path.stem}.full{suffix}")
 
 
-def write_envelope_outputs(path: Path, envelopes: list[dict], shape: str) -> Path | None:
+def write_envelope_outputs(
+    path: Path,
+    envelopes: list[dict],
+    shape: str,
+    *,
+    primary_families: bool | None = None,
+    primary_quotes: bool | None = None,
+) -> Path | None:
     """Write the selected public shape and, in starter mode, its rich sidecar."""
     if shape == "full":
         write_jsonl(path, envelopes)
@@ -923,8 +946,141 @@ def write_envelope_outputs(path: Path, envelopes: list[dict], shape: str) -> Pat
         return None
     sidecar = full_envelope_path(path)
     write_jsonl(sidecar, envelopes)
-    write_jsonl(path, [to_starter_envelope(envelope) for envelope in envelopes])
+    if primary_families is None:
+        primary_families = resolve_primary_families_enabled()
+    if primary_quotes is None:
+        primary_quotes = resolve_primary_quotes_enabled()
+    write_jsonl(
+        path,
+        [
+            to_starter_envelope(
+                envelope,
+                primary_families=primary_families,
+                primary_quotes=primary_quotes,
+            )
+            for envelope in envelopes
+        ],
+    )
     return sidecar
+
+
+def _stream_validation_add(summary: dict[str, Any], envelope: dict[str, Any]) -> None:
+    """Accumulate validator results while retaining only errors and counters."""
+    single = validate_envelopes([envelope], 1)
+    summary["count"] += 1
+    if not (envelope.get("profile") or {}).get("input_error"):
+        summary["organisation_numbers"].add(envelope.get("organisation_number"))
+    summary["all_entity_states_terminal"] &= single["checks"]["all_entity_states_terminal"]
+    summary["all_module_states_terminal"] &= single["checks"]["all_module_states_terminal"]
+    summary["contract_blocks_valid"] &= single["checks"]["contract_blocks_valid"]
+    summary["invalid_states"].extend(single.get("invalid_states") or [])
+    summary["contract_errors"].extend(single.get("contract_errors") or [])
+
+
+def _stream_validation_finish(summary: dict[str, Any], expected_count: int) -> dict[str, Any]:
+    exact_count = summary["count"] == expected_count
+    unique = len(summary["organisation_numbers"]) == summary["count"] - summary["input_errors"]
+    checks = {
+        "exact_expected_count": exact_count,
+        "unique_organisation_numbers": unique,
+        "all_entity_states_terminal": bool(summary["all_entity_states_terminal"]),
+        "all_module_states_terminal": bool(summary["all_module_states_terminal"]),
+        "zero_silent_drops": exact_count and unique,
+        "contract_blocks_valid": bool(summary["contract_blocks_valid"]),
+    }
+    return {
+        "passed": all(checks.values()),
+        "checks": checks,
+        "invalid_states": summary["invalid_states"],
+        "contract_errors": summary["contract_errors"],
+    }
+
+
+def stream_output_snapshot(
+    profiles_output: Path,
+    output: Path,
+    organisation_inputs: list[dict],
+    state: Mapping[str, dict],
+    profiles_by_org: Mapping[str, dict],
+    requested_modules: list[str],
+    *,
+    shape: str,
+    run_id: str,
+    started_at: str,
+    completed_at: str,
+    changes_by_org: Mapping[str, list[dict]] | None = None,
+    release_profiles: bool = False,
+) -> tuple[Path | None, dict[str, Any], int]:
+    """Write profiles, envelopes, and starter sidecars one row at a time.
+
+    The old checkpoint path materialized three full lists at once.  This keeps
+    only the current profile/envelope and compact validation errors in memory;
+    callers may release each profile after the final write.
+    """
+    profiles_output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    profile_temp = profiles_output.with_suffix(profiles_output.suffix + ".tmp")
+    output_temp = output.with_suffix(output.suffix + ".tmp")
+    sidecar = full_envelope_path(output) if shape == "starter" else None
+    sidecar_temp = sidecar.with_suffix(sidecar.suffix + ".tmp") if sidecar else None
+    primary_families = resolve_primary_families_enabled() if shape == "starter" else None
+    primary_quotes = resolve_primary_quotes_enabled() if shape == "starter" else None
+    summary: dict[str, Any] = {
+        "count": 0,
+        "input_errors": 0,
+        "organisation_numbers": set(),
+        "all_entity_states_terminal": True,
+        "all_module_states_terminal": True,
+        "contract_blocks_valid": True,
+        "invalid_states": [],
+        "contract_errors": [],
+    }
+    try:
+        with profile_temp.open("w", encoding="utf-8") as profile_handle, output_temp.open("w", encoding="utf-8") as output_handle:
+            sidecar_handle = sidecar_temp.open("w", encoding="utf-8") if sidecar_temp else None
+            try:
+                for row in organisation_inputs:
+                    if row.get("input_error"):
+                        profile = _input_error_profile(row, requested_modules)
+                        summary["input_errors"] += 1
+                    else:
+                        org = str(row["organisation_number"])
+                        profile = state.get(org) or _run_incomplete_profile(profiles_by_org.get(org) or {"organisation_number": org}, requested_modules)
+                    _write_jsonl_row(profile_handle, profile)
+                    envelope = terminal_envelope(
+                        profile,
+                        run_id=run_id,
+                        modules=requested_modules,
+                        started_at=started_at,
+                        completed_at=completed_at,
+                    )
+                    envelope["changes"] = (changes_by_org or {}).get(envelope["organisation_number"], [])
+                    _stream_validation_add(summary, envelope)
+                    if shape == "full":
+                        _write_jsonl_row(output_handle, envelope)
+                    elif shape == "hybrid":
+                        _write_jsonl_row(output_handle, to_hybrid_envelope(envelope))
+                    else:
+                        if sidecar_handle is None:
+                            raise RuntimeError("starter sidecar handle was not opened")
+                        _write_jsonl_row(sidecar_handle, envelope)
+                        _write_jsonl_row(output_handle, to_starter_envelope(envelope, primary_families=primary_families, primary_quotes=primary_quotes))
+                    if release_profiles:
+                        profile.clear()
+                    envelope.clear()
+            finally:
+                if sidecar_handle is not None:
+                    sidecar_handle.close()
+        os.replace(profile_temp, profiles_output)
+        os.replace(output_temp, output)
+        if sidecar_temp is not None and sidecar is not None:
+            os.replace(sidecar_temp, sidecar)
+    except Exception:
+        for temporary in (profile_temp, output_temp, sidecar_temp):
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        raise
+    return sidecar, _stream_validation_finish(summary, len(organisation_inputs)), summary["count"]
 
 
 def _fresh_nav_index(path: str | None) -> tuple[dict[str, dict], dict | None]:
@@ -980,7 +1136,16 @@ def _attach_nav_evidence(profile: dict, nav_index: dict[str, dict], nav_metadata
     ads = result.get("ads") or []
     built_at = nav_metadata.get("built_at")
     live_hashes = sorted(str(ad.get("live_content_sha256")) for ad in ads if ad.get("live_content_sha256"))
-    content_hash = live_hashes[0] if len(live_hashes) == 1 else hashlib.sha256(json.dumps(live_hashes, separators=(",", ":")).encode()).hexdigest() if live_hashes else None
+    proof_ad = next((ad for ad in ads if ad.get("quote") and ad.get("archive_path") and ad.get("content_sha256")), None)
+    content_hash = (
+        str(proof_ad.get("content_sha256"))
+        if proof_ad
+        else live_hashes[0]
+        if len(live_hashes) == 1
+        else hashlib.sha256(json.dumps(live_hashes, separators=(",", ":")).encode()).hexdigest()
+        if live_hashes
+        else None
+    )
     retrieved_at = max((str(ad.get("live_retrieved_at")) for ad in ads if ad.get("live_retrieved_at")), default=utc_now())
     value = {
         "ads": ads,
@@ -993,7 +1158,19 @@ def _attach_nav_evidence(profile: dict, nav_index: dict[str, dict], nav_metadata
         "live_verification_failures": int((result.get("operations") or {}).get("live_verification_failures") or 0),
         "live_rejection_reasons": dict((result.get("operations") or {}).get("live_rejection_reasons") or {}),
     }
-    profile.setdefault("evidence", {})["nav_jobs"] = evidence("nav_jobs", result.get("status", "not_checked"), "nav_public_feed_index", FEED_SOURCE_URL, value=value, note=result.get("note"), retrieved_at=retrieved_at, content_sha256=content_hash)
+    nav_record = evidence(
+        "nav_jobs",
+        result.get("status", "not_checked"),
+        "nav_public_feed_index",
+        str(proof_ad.get("link") or proof_ad.get("source_url") or FEED_SOURCE_URL) if proof_ad else FEED_SOURCE_URL,
+        value=value,
+        note=result.get("note"),
+        retrieved_at=retrieved_at,
+        content_sha256=content_hash,
+    )
+    if proof_ad:
+        nav_record.update({"quote": proof_ad["quote"], "archive_path": proof_ad["archive_path"]})
+    profile.setdefault("evidence", {})["nav_jobs"] = nav_record
     if result.get("status") == "available" and ads:
         profile.setdefault("claims", {})["nav_jobs"] = value
     return result.get("operations") or {}
@@ -1122,10 +1299,37 @@ def _discover_process(profile: dict, gate: str, timeout: float, nav_index: dict[
 
 def _apply_discovery(profile: dict, discovery: dict, *, gate: str) -> dict:
     website, summary = _discovery_evidence(profile, discovery, gate=gate)
+    if website.get("status") == "available":
+        website_value = website.setdefault("value", {})
+        existing_urls = {str(item.get("url") or "").casefold() for item in website_value.get("social_links") or [] if isinstance(item, dict)}
+        for candidate in discovery.get("candidates") or []:
+            if not isinstance(candidate, dict):
+                continue
+            proof = candidate.get("wikidata_proof") if isinstance(candidate.get("wikidata_proof"), dict) else {}
+            if not candidate.get("wikidata_social_links") or proof.get("organisation_number") != str(profile.get("organisation_number") or ""):
+                continue
+            for raw_link in candidate.get("wikidata_social_links") or []:
+                normalized = normalize_social_url(str((raw_link or {}).get("url") or "")) if isinstance(raw_link, dict) else None
+                if not normalized or normalized["url"].casefold() in existing_urls:
+                    continue
+                website_value.setdefault("social_links", []).append({
+                    "platform": normalized["platform"],
+                    "url": normalized["url"],
+                    "source": "wikidata",
+                    "wikidata_proof": proof,
+                })
+                existing_urls.add(normalized["url"].casefold())
     profile.setdefault("evidence", {})["website"] = website
-    profile.setdefault("claims", {}).update({
+    profile_claims = profile.setdefault("claims", {})
+    # The website value already lives under evidence.  Keeping the complete
+    # page graph a second time in profile.claims made every terminal snapshot
+    # retain a large duplicate.  Legacy/cache readers still work because the
+    # contract falls back to the website evidence below.
+    profile_claims.pop("official_website", None)
+    profile_claims.pop("official_website_g4", None)
+    profile_claims.update({
         key: value for key, value in (discovery.get("claims") or {}).items()
-        if key in {"official_website", "official_website_g4", "social_profiles", "contact", "nav_jobs"} and value
+        if key in {"social_profiles", "contact", "nav_jobs"} and value
     })
     if (discovery.get("website_g4") or {}).get("evidence"):
         profile["evidence"]["website_g4"] = (discovery.get("website_g4") or {}).get("evidence")
@@ -1285,6 +1489,7 @@ def build_output_snapshot(
     started_at: str,
     completed_at: str,
     changes_by_org: dict[str, list[dict]] | None = None,
+    include_envelopes: bool = True,
 ) -> tuple[list[dict], list[dict], dict]:
     """Build a complete, validator-checked snapshot without doing network work."""
     ordered_profiles: list[dict] = []
@@ -1298,12 +1503,16 @@ def build_output_snapshot(
                 if org in state
                 else _run_incomplete_profile(profiles_by_org.get(org) or {"organisation_number": org}, requested_modules)
             )
-    envelopes = [
-        terminal_envelope(profile, run_id=run_id, modules=requested_modules, started_at=started_at, completed_at=completed_at)
-        for profile in ordered_profiles
-    ]
-    for envelope in envelopes:
-        envelope["changes"] = (changes_by_org or {}).get(envelope["organisation_number"], [])
+    envelopes = []
+    if include_envelopes:
+        envelopes = [
+            terminal_envelope(profile, run_id=run_id, modules=requested_modules, started_at=started_at, completed_at=completed_at)
+            for profile in ordered_profiles
+        ]
+        for envelope in envelopes:
+            envelope["changes"] = (changes_by_org or {}).get(envelope["organisation_number"], [])
+    if not include_envelopes:
+        return ordered_profiles, envelopes, {"passed": True, "checks": {}, "invalid_states": [], "contract_errors": []}
     return ordered_profiles, envelopes, validate_envelopes(envelopes, len(organisation_inputs))
 
 
@@ -1511,20 +1720,20 @@ def main() -> None:
         if row.get("organisation_number") and not row.get("input_error")
     }
     provisional_profiles.update({"": _input_error_profile(row, requested_modules) for row in organisation_inputs if row.get("input_error")})
-    provisional_profiles_by_org = {key: deepcopy(value) for key, value in provisional_profiles.items() if key}
+    provisional_profiles_by_org = {key: value for key, value in provisional_profiles.items() if key}
     provisional_profiles_by_org.update({"": value for value in provisional_profiles.values() if value.get("input_error")})
-    provisional_ordered, provisional_envelopes, provisional_validation = build_output_snapshot(
+    _provisional_sidecar, provisional_validation, _provisional_count = stream_output_snapshot(
+        Path(args.profiles_output),
+        Path(args.output),
         organisation_inputs,
         {},
         provisional_profiles_by_org,
         requested_modules,
+        shape=args.envelope_shape,
         run_id=args.run_id,
         started_at=started_at,
         completed_at=started_at,
     )
-    provisional_profiles_path = Path(args.profiles_output)
-    write_jsonl(provisional_profiles_path, provisional_ordered)
-    write_envelope_outputs(Path(args.output), provisional_envelopes, args.envelope_shape)
     if not provisional_validation["passed"]:
         print(f"warning: provisional checkpoint validation failed: {provisional_validation}", file=sys.stderr, flush=True)
 
@@ -1565,6 +1774,8 @@ def main() -> None:
     except NetworkPreflightError as exc:
         print(f"warning: {exc}", file=sys.stderr)
         preflight = {"passed": False, "error": str(exc)}
+    if preflight.get("company_site_reachable") is False:
+        print("warning: company-site reachability probe failed; continuing site-derived work and monitoring real fetches", file=sys.stderr)
 
     shared_phone_counts = shared_registry_phone_counts(profiles)
     for profile in profiles:
@@ -1581,7 +1792,7 @@ def main() -> None:
                 profile[key] = annotations[profile["organisation_number"]][key]
     fetch_modules = set(requested_modules) - {"registry", "accounting_obligation", "website"}
     operations = {"requests": 0, "bytes": 0, "latencies_ms": [], "third_party_cost_usd": 0.0, "phase_timings_ms": {phase: 0.0 for phase in PHASE_NAMES}, "nav_live_rejection_reasons": {reason: 0 for reason in ("inactive", "expired", "organisation_mismatch", "payload_missing", "payload_mismatch")}, "run_budget_seconds": args.run_budget_seconds, "run_budget_source": args.run_budget_source}
-    failure_breaker = ResolutionFailureBreaker()
+    site_egress_breaker = CompanySiteEgressBreaker()
     failure_counts: Counter[str] = Counter()
     cache_lookup = CacheLookup(args.cache) if args.cache else None
     try:
@@ -1624,6 +1835,11 @@ def main() -> None:
     }
     run_started_clock = time.monotonic()
     wikidata_candidates: dict[str, list[dict[str, str]]] = {}
+    wikidata_cache_candidates: dict[str, list[dict[str, Any]]] = {}
+    if args.discovery != "off" and "website" in requested_modules:
+        wikidata_cache_candidates, wikidata_cache_stats = load_wikidata_cache()
+    else:
+        wikidata_cache_stats = {"enabled": False, "path": os.environ.get("SIGNALPOST_WIKIDATA_CACHE_PATH", "data/wikidata-no-websites.tsv"), "organisations": 0, "candidates": 0, "social_links": 0, "rejected": 0, "error": "discovery_off_or_website_module_disabled"}
     if args.discovery != "off" and "website" in requested_modules:
         wikidata_candidates, wikidata_stats = fetch_wikidata_candidates(organisation_inputs)
     else:
@@ -1633,7 +1849,7 @@ def main() -> None:
     operations["requests"] += int(wikidata_stats.get("chunks") or 0)
     for profile in profiles:
         org = str(profile.get("organisation_number"))
-        external = [*wikidata_candidates.get(org, []), *seed_candidates.get(org, [])]
+        external = [*wikidata_cache_candidates.get(org, []), *wikidata_candidates.get(org, []), *seed_candidates.get(org, [])]
         if external:
             profile["_external_website_candidates"] = external
     t7_source_stats: dict[str, dict[str, Any]] = {
@@ -1643,6 +1859,19 @@ def main() -> None:
             "verified": 0,
             "published": 0,
             "fetch_errors": int(bool(wikidata_stats.get("error"))),
+        },
+        "wikidata_p856_cache": {
+            "enabled": bool(wikidata_cache_stats.get("enabled")),
+            "path": wikidata_cache_stats.get("path"),
+            "organisations": int(wikidata_cache_stats.get("organisations") or 0),
+            "requests": 0,
+            "candidates": int(wikidata_cache_stats.get("candidates") or 0),
+            "social_links": int(wikidata_cache_stats.get("social_links") or 0),
+            "verified": 0,
+            "published": 0,
+            "fetch_errors": int(bool(wikidata_cache_stats.get("error") and wikidata_cache_stats.get("error") != "disabled")),
+            "error": wikidata_cache_stats.get("error"),
+            "content_sha256": wikidata_cache_stats.get("content_sha256"),
         },
         "fagfolkguiden_sameas": {"requests": 0, "candidates": 0, "verified": 0, "published": 0, "fetch_errors": 0},
         "candidate_seed_file": {
@@ -1666,11 +1895,64 @@ def main() -> None:
         fraction = (time.monotonic() - run_started_clock) / args.run_budget_seconds
         return "hard" if fraction >= 0.95 else "soft" if fraction >= 0.80 else "open"
 
+    def mark_site_egress_blocked(profile: dict) -> None:
+        breaker_report = site_egress_breaker.report()
+        note = (
+            "egress_blocked: company-site fetch breaker tripped after "
+            f"{breaker_report['attempts']} real fetch attempts"
+        )
+        for module in ("website", "public_activity", "hiring", "nav_jobs"):
+            if module in requested_modules or module == "website":
+                blocked = evidence(
+                    module,
+                    "not_available",
+                    "signalpost_batch",
+                    "https://builderr.ai/docs/signalpost-evaluation-harness.md",
+                    note=note,
+                )
+                blocked["reason"] = "egress_blocked"
+                blocked["detail_state"] = "egress_blocked"
+                profile.setdefault("evidence", {})[module] = blocked
+        profile.setdefault("errors", []).append({"module": "website", "kind": "egress_blocked", "detail": note})
+        profile["_site_egress_blocked"] = True
+        profile["run_metrics"] = {
+            "requests": 0,
+            "bytes": 0,
+            "latencies_ms": [],
+            "failure_kind": "egress_blocked",
+            "site_egress_breaker": breaker_report,
+        }
+
+    def discovery_attempts(discovery: dict) -> list[dict[str, Any]]:
+        metrics = discovery.get("metrics") or {}
+        attempts = metrics.get("site_fetch_attempts")
+        if isinstance(attempts, list):
+            return [item for item in attempts if isinstance(item, dict)]
+        # Keep patched/legacy discovery fixtures observable while the engine
+        # migrates to the explicit per-fetch list.
+        return [
+            item
+            for item in (discovery.get("candidates") or [])
+            if isinstance(item, dict) and item.get("fetch_attempted")
+        ]
+
+    def apply_discovery_result(profile: dict, discovery: dict) -> bool:
+        if site_egress_breaker.tripped:
+            mark_site_egress_blocked(profile)
+            return False
+        _apply_discovery(profile, discovery, gate=args.discovery)
+        return True
+
     def discover_or_budget(profile: dict) -> tuple[dict, dict]:
+        if site_egress_breaker.tripped:
+            return {"states": {"official_website": "not_checked", "official_website_g4": "not_checked" if args.discovery == "g4" else "not_checked"}, "candidates": [], "site_egress_blocked": True}, {"timed_out": False, "state": "not_checked", "site_egress_blocked": True, "elapsed_seconds": 0.0}
         phase = budget_phase()
         if phase in {"soft", "hard"}:
             return {"states": {"official_website": "not_checked", "official_website_g4": "not_checked" if args.discovery == "g4" else "not_checked"}, "candidates": [], "budget_exhausted": True}, {"timed_out": False, "state": "not_checked", "budget_exhausted": True, "elapsed_seconds": 0.0}
         discovery, metric = _run_discovery_bounded(profile, gate=args.discovery, timeout=args.company_timeout, run_deadline=discovery_deadline, request_policy=request_policy, nav_index=_nav_slice(nav_index, str(profile.get("organisation_number") or "")), executor=discovery_executor, allow_name_postcode=args.allow_name_postcode, allow_registry_floor=args.allow_registry_floor, include_name_variants=args.include_name_variants)
+        site_egress_breaker.observe_many(discovery_attempts(discovery))
+        if site_egress_breaker.tripped:
+            return discovery, metric
         if args.candidate_fagfolkguiden and not _discovery_published(discovery, gate=args.discovery) and budget_phase() in {"open", "none"}:
             candidates, source_metric = fetch_fagfolkguiden_candidate(profile)
             t7_source_stats["fagfolkguiden_sameas"]["requests"] += int(bool(source_metric.get("requested")))
@@ -1681,13 +1963,19 @@ def main() -> None:
                 second, second_metric = _run_discovery_bounded(retry_profile, gate=args.discovery, timeout=max(0.1, args.company_timeout - float(metric.get("elapsed_seconds") or 0.0)), run_deadline=discovery_deadline, request_policy=request_policy, nav_index=_nav_slice(nav_index, str(profile.get("organisation_number") or "")), executor=None, allow_name_postcode=args.allow_name_postcode, allow_registry_floor=args.allow_registry_floor, include_name_variants=args.include_name_variants)
                 if _discovery_published(second, gate=args.discovery):
                     t7_source_stats["fagfolkguiden_sameas"]["published"] += 1
+                site_egress_breaker.observe_many(discovery_attempts(second))
                 metric = {**second_metric, "requests": int(second_metric.get("requests") or 0) + int(bool(source_metric.get("requested"))), "external_candidate_requests": int(bool(source_metric.get("requested")))}
                 discovery = second
+                if site_egress_breaker.tripped:
+                    return discovery, metric
             else:
                 metric["requests"] = int(metric.get("requests") or 0) + int(bool(source_metric.get("requested")))
         return discovery, metric
 
     def maybe_enrich_site_facts(profile: dict, metric: dict) -> tuple[dict, dict, dict]:
+        if site_egress_breaker.tripped:
+            mark_site_egress_blocked(profile)
+            return profile, profile["run_metrics"], {}
         profile["run_metrics"] = metric
         remaining_company_budget = max(0.0, args.company_timeout - (float(metric.get("elapsed_ms") or 0.0) / 1000.0))
         if budget_phase() in {"open", "none"} and remaining_company_budget >= 0.40 * args.company_timeout:
@@ -1755,6 +2043,9 @@ def main() -> None:
         records, metrics, module_errors = _safe_official_modules(profile, fetch_modules)
         profile["evidence"].update(records)
         profile.setdefault("errors", []).extend(module_errors)
+        if site_egress_breaker.tripped:
+            mark_site_egress_blocked(profile)
+            return profile, profile["run_metrics"]
         website_metrics = {"requests": 0, "bytes": 0, "latencies_ms": []}
         discovery_elapsed_ms = 0.0
         cached = cache_lookup.get(profile["organisation_number"]) if cache_lookup else None
@@ -1769,7 +2060,10 @@ def main() -> None:
             cached_url = cached_value.get("final_url") or cached_evidence.get("source_url")
             if "website" in requested_modules and cached_url:
                 reverified, website_metrics = fetch_website(cached_url, timeout=args.cache_timeout, request_policy=request_policy, max_secondary_pages=0)
-                failure_breaker.observe(website_metrics)
+                site_egress_breaker.observe(reverified, website_metrics)
+                if site_egress_breaker.tripped:
+                    mark_site_egress_blocked(profile)
+                    return profile, profile["run_metrics"]
                 gated = apply_website_identity_gate(profile, reverified)["website"]
                 first_party = assess_first_party_ownership(profile, gated, istat_gate=True) if gated.get("status") == "available" else {"publishable": False}
                 g4 = assess_g4_ownership(profile, gated, candidate_source="cache_reverification", g3_assessment=first_party, allow_name_postcode=args.allow_name_postcode, allow_registry_floor=args.allow_registry_floor) if args.discovery == "g4" else first_party
@@ -1783,13 +2077,14 @@ def main() -> None:
                         material_cache_changes.append(material)
                         cache_stats["material_changes"] += 1
                     profile["evidence"]["website"] = gated
-                    profile.setdefault("claims", {})["official_website" if args.discovery != "g4" else "official_website_g4"] = gated.get("value") or {}
+                    profile.setdefault("claims", {}).pop("official_website" if args.discovery != "g4" else "official_website_g4", None)
                     profile["discovery"] = {"gate": args.discovery, "state": "available", "candidate_count": 1, "source": "declared_cache"}
                 else:
                     cache_stats["reverify_failed"] += 1
                     if args.discovery != "off":
                         discovery, discovery_metric = discover_or_budget(profile)
-                        _apply_discovery(profile, discovery, gate=args.discovery)
+                        if not apply_discovery_result(profile, discovery):
+                            return profile, profile["run_metrics"]
                         name_postcode_audit_rows.extend(_name_postcode_audit_rows(discovery))
                         registry_floor_audit_rows.extend(_registry_floor_audit_rows(discovery))
                         related_demoted_audit_rows.extend(_related_demoted_audit_rows(discovery))
@@ -1803,7 +2098,8 @@ def main() -> None:
                 cache_stats["reverify_unavailable"] += 1
                 if args.discovery != "off":
                     discovery, discovery_metric = discover_or_budget(profile)
-                    _apply_discovery(profile, discovery, gate=args.discovery)
+                    if not apply_discovery_result(profile, discovery):
+                        return profile, profile["run_metrics"]
                     name_postcode_audit_rows.extend(_name_postcode_audit_rows(discovery))
                     registry_floor_audit_rows.extend(_registry_floor_audit_rows(discovery))
                     related_demoted_audit_rows.extend(_related_demoted_audit_rows(discovery))
@@ -1817,7 +2113,8 @@ def main() -> None:
             cache_stats["misses"] += 1
             if args.discovery != "off":
                 discovery, discovery_metric = discover_or_budget(profile)
-                _apply_discovery(profile, discovery, gate=args.discovery)
+                if not apply_discovery_result(profile, discovery):
+                    return profile, profile["run_metrics"]
                 name_postcode_audit_rows.extend(_name_postcode_audit_rows(discovery))
                 registry_floor_audit_rows.extend(_registry_floor_audit_rows(discovery))
                 related_demoted_audit_rows.extend(_related_demoted_audit_rows(discovery))
@@ -1835,7 +2132,14 @@ def main() -> None:
                 }
             else:
                 website_record, website_metrics = fetch_website(profile.get("website"), request_policy=request_policy)
-                failure_breaker.observe(website_metrics)
+                site_egress_breaker.observe(
+                    website_record,
+                    website_metrics,
+                    attempted=bool(profile.get("website")),
+                )
+                if site_egress_breaker.tripped:
+                    mark_site_egress_blocked(profile)
+                    return profile, profile["run_metrics"]
                 profile["evidence"]["website"] = apply_website_identity_gate(profile, website_record)["website"]
         metric = {
             "requests": len(metrics) + website_metrics["requests"],
@@ -1844,6 +2148,12 @@ def main() -> None:
             "failure_kind": website_metrics.get("failure_kind"),
             "phase_timings_ms": {phase: 0.0 for phase in PHASE_NAMES},
         }
+        # Official response bodies have already been normalized into evidence
+        # records.  Metrics need only scalars; release parsed/raw payloads
+        # before website enrichment can run in the same worker.
+        for result in metrics:
+            result.body = None
+            result.raw_body = None
         metric["phase_timings_ms"]["discovery"] = round(discovery_elapsed_ms, 3)
         metric["elapsed_ms"] = sum(metric["latencies_ms"])
         nav_operations = _attach_nav_evidence(profile, nav_index, nav_metadata, client=nav_live_client)
@@ -1858,23 +2168,27 @@ def main() -> None:
     state: dict[str, dict] = {}
     resumed_profiles = 0
     profiles_output = Path(args.profiles_output)
-    profiles_by_org = {str(profile["organisation_number"]): deepcopy(profile) for profile in profiles}
+    # The input list is already retained for worker submission.  A second
+    # deep-copied profile index doubled every registry/site structure before
+    # the output writer ran; keep only references until final release.
+    profiles_by_org = {str(profile["organisation_number"]): profile for profile in profiles}
     if args.resume and profiles_output.exists():
         prior = [json.loads(line) for line in profiles_output.read_text(encoding="utf-8").splitlines() if line.strip()]
         state = resumed_profile_state(prior, orgs, requested_modules)
         resumed_profiles = len(state)
     pending_profiles = [profile for profile in profiles if profile["organisation_number"] not in state]
-    initial_profiles, initial_envelopes, initial_validation = build_output_snapshot(
+    _initial_sidecar, initial_validation, _initial_count = stream_output_snapshot(
+        profiles_output,
+        Path(args.output),
         organisation_inputs,
         state,
         profiles_by_org,
         requested_modules,
+        shape=args.envelope_shape,
         run_id=args.run_id,
         started_at=started_at,
         completed_at=started_at,
     )
-    write_jsonl(profiles_output, initial_profiles)
-    write_envelope_outputs(Path(args.output), initial_envelopes, args.envelope_shape)
     if not initial_validation["passed"]:
         print(f"warning: initial checkpoint validation failed: {initial_validation}", file=sys.stderr, flush=True)
 
@@ -1903,17 +2217,18 @@ def main() -> None:
                 failure_counts[metric["failure_kind"]] += 1
             if index % args.checkpoint_every == 0 or index == len(pending_profiles):
                 checkpoint_at = utc_now()
-                checkpoint, checkpoint_envelopes, checkpoint_validation = build_output_snapshot(
+                _checkpoint_sidecar, checkpoint_validation, _checkpoint_count = stream_output_snapshot(
+                    profiles_output,
+                    Path(args.output),
                     organisation_inputs,
                     state,
                     profiles_by_org,
                     requested_modules,
+                    shape=args.envelope_shape,
                     run_id=args.run_id,
                     started_at=started_at,
                     completed_at=checkpoint_at,
                 )
-                write_jsonl(profiles_output, checkpoint)
-                write_envelope_outputs(Path(args.output), checkpoint_envelopes, args.envelope_shape)
                 if not checkpoint_validation["passed"]:
                     print(f"warning: checkpoint validation failed: {checkpoint_validation}", file=sys.stderr, flush=True)
                 print(f"progress {index}/{len(pending_profiles)} profiles", flush=True)
@@ -1947,7 +2262,7 @@ def main() -> None:
     second_chance_started = time.monotonic()
     second_chance_cap_seconds = max(float(args.second_chance_cap_seconds), 0.10 * first_phase_wall_seconds)
     second_chance_phase_deadline = second_chance_started + second_chance_cap_seconds
-    if not stop_requested and abort_state["exception"] is None and args.discovery != "off" and not (discovery_deadline is not None and time.monotonic() >= discovery_deadline):
+    if not stop_requested and abort_state["exception"] is None and args.discovery != "off" and not site_egress_breaker.tripped and not (discovery_deadline is not None and time.monotonic() >= discovery_deadline):
         unpublished_orgs = _second_chance_unpublished_orgs(state)
         reresolve_deadline = second_chance_phase_deadline
         if discovery_deadline is not None:
@@ -2010,7 +2325,9 @@ def main() -> None:
             second_chance["cap_hit"] = retry_report["cap_hit"]
             for org, discovery, metric in results:
                 discovery_seconds.append(float(metric.get("elapsed_seconds") or 0.0))
-                _apply_discovery(state[org], discovery, gate=args.discovery)
+                site_egress_breaker.observe_many(discovery_attempts(discovery))
+                if not apply_discovery_result(state[org], discovery):
+                    continue
                 name_postcode_audit_rows.extend(_name_postcode_audit_rows(discovery))
                 registry_floor_audit_rows.extend(_registry_floor_audit_rows(discovery))
                 related_demoted_audit_rows.extend(_related_demoted_audit_rows(discovery))
@@ -2074,7 +2391,7 @@ def main() -> None:
     if args.search_fill and args.search_budget > 0:
         if not search_pool.members:
             search_stats["skipped_no_key"] = sum(1 for profile in state.values() if _search_needs_fill(profile))
-        elif not stop_requested and abort_state["exception"] is None:
+        elif not stop_requested and abort_state["exception"] is None and not site_egress_breaker.tripped:
             search_profiles = sorted(state.values(), key=_search_size_key, reverse=True)
             eligible_profiles = [profile for profile in search_profiles if _search_needs_fill(profile)]
             search_stats["skipped_published"] = len(search_profiles) - len(eligible_profiles)
@@ -2123,7 +2440,7 @@ def main() -> None:
                     profile = eligible_by_org.get(org)
                     if profile is not None:
                         profile.setdefault("evidence", {})["website"] = result["evidence"]
-                        profile.setdefault("claims", {})["official_website"] = result["evidence"].get("value") or {}
+                        profile.setdefault("claims", {}).pop("official_website", None)
                 elif search_operation.get("error"):
                     search_stats["errors"] += 1
                     if search_operation.get("error") in {"search_wall_cap_exhausted", "query_budget_exhausted"}:
@@ -2137,6 +2454,9 @@ def main() -> None:
     search_stats["workers"] = search_workers
     search_stats["pool"] = search_pool.report()
 
+    # All network phases are complete.  Do not carry homepage copies into the
+    # in-memory terminal snapshot and final JSONL serialization.
+    request_policy.clear_homepage_cache()
     completed_at = utc_now()
     ordered_profiles, _preview_envelopes, _preview_validation = build_output_snapshot(
         organisation_inputs,
@@ -2146,6 +2466,7 @@ def main() -> None:
         run_id=args.run_id,
         started_at=started_at,
         completed_at=completed_at,
+        include_envelopes=False,
     )
     domain_uniqueness_report: dict[str, Any] = {}
     try:
@@ -2158,6 +2479,11 @@ def main() -> None:
         abort_state["exception"] = abort_state["exception"] or type(exc).__name__
         abort_state["at"] = abort_state["at"] or utc_now()
         domain_conflicts = []
+    for profile in ordered_profiles:
+        if profile.get("_site_egress_blocked"):
+            # Domain uniqueness is an existing post-discovery normalizer.  Its
+            # related-only rewrite must not erase the breaker terminal state.
+            mark_site_egress_blocked(profile)
     for profile in ordered_profiles:
         discovery = profile.get("discovery") or {}
         metric = profile.get("run_metrics") or {}
@@ -2183,23 +2509,52 @@ def main() -> None:
     changes_by_org: dict[str, list[dict]] = {org: [] for org in orgs}
     for change in changes:
         changes_by_org.setdefault(change["organisation_number"], []).append(change)
-    ordered_profiles, envelopes, validation = build_output_snapshot(
+    source_yield_detail: dict[str, Counter[str]] = {}
+    for profile in ordered_profiles:
+        for source, counts in ((profile.get("discovery") or {}).get("source_yield_detail") or {}).items():
+            if not isinstance(counts, dict):
+                continue
+            aggregate = source_yield_detail.setdefault(str(source), Counter())
+            for field in ("candidates", "verified", "published"):
+                aggregate[field] += int(counts.get(field) or 0)
+    for source, stats in t7_source_stats.items():
+        measured = source_yield_detail.get(source)
+        if measured:
+            stats["candidates"] = measured["candidates"]
+            stats["verified"] = measured["verified"]
+            stats["published"] = measured["published"]
+    registry_live_failures = [
+        {"organisation_number": profile.get("organisation_number"), "status": (profile.get("evidence", {}).get("registry_live") or {}).get("status"), "note": (profile.get("evidence", {}).get("registry_live") or {}).get("note")}
+        for profile in ordered_profiles
+        if (profile.get("evidence", {}).get("registry_live") or {}).get("status") != "available"
+        or str(((profile.get("evidence", {}).get("registry_live") or {}).get("value") or {}).get("organisation_number") or "") != str(profile.get("organisation_number"))
+    ]
+    fallback_profiles = sum(
+        1
+        for row in organisation_inputs
+        if not row.get("input_error") and str(row.get("organisation_number") or "") not in state
+    )
+    finished_profiles_count = len(state)
+    full_output_path, validation, emitted_count = stream_output_snapshot(
+        profiles_output,
+        Path(args.output),
         organisation_inputs,
         state,
         profiles_by_org,
         requested_modules,
+        shape=args.envelope_shape,
         run_id=args.run_id,
         started_at=started_at,
         completed_at=completed_at,
         changes_by_org=changes_by_org,
+        release_profiles=True,
     )
-    write_jsonl(profiles_output, ordered_profiles)
-    full_output_path = write_envelope_outputs(Path(args.output), envelopes, args.envelope_shape)
     viewer_path = Path(args.viewer_output)
     viewer_error = None
     try:
         viewer_path.parent.mkdir(parents=True, exist_ok=True)
-        viewer_path.write_text(build_report(envelopes), encoding="utf-8")
+        viewer_source = full_output_path or Path(args.output)
+        viewer_path.write_text(build_report_path(viewer_source), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001 - viewer failure must not erase terminal envelopes
         viewer_error = f"{type(exc).__name__}: {exc}"
         print(f"warning: viewer generation failed: {viewer_error}", file=sys.stderr, flush=True)
@@ -2230,25 +2585,22 @@ def main() -> None:
     operations["budget_phase_end"] = budget_phase()
     operations["budget_thresholds"] = {"soft_fraction": 0.80, "hard_fraction": 0.95}
     operations["third_party_cost_usd"] = round(float(operations.get("third_party_cost_usd") or 0.0), 6)
+    # The final rows and viewer are now on disk.  Drop all rich per-company
+    # structures before calculating the report and peak-RSS fields.
+    for profile in profiles:
+        profile.clear()
+    profiles.clear()
+    profiles_by_org.clear()
+    for profile in state.values():
+        if isinstance(profile, dict):
+            profile.clear()
+    state.clear()
+    ordered_profiles.clear()
     rss = max_rss_mb()
     operations["max_rss_mb"] = rss["max_rss_mb"]
     operations["max_rss_self_mb"] = rss["self_mb"]
     operations["max_rss_children_mb"] = rss["children_mb"]
     operations["max_rss"] = {"self_mb": rss["self_mb"], "children_mb": rss["children_mb"]}
-    source_yield_detail: dict[str, Counter[str]] = {}
-    for profile in ordered_profiles:
-        for source, counts in ((profile.get("discovery") or {}).get("source_yield_detail") or {}).items():
-            if not isinstance(counts, dict):
-                continue
-            aggregate = source_yield_detail.setdefault(str(source), Counter())
-            for field in ("candidates", "verified", "published"):
-                aggregate[field] += int(counts.get(field) or 0)
-    for source, stats in t7_source_stats.items():
-        measured = source_yield_detail.get(source)
-        if measured:
-            stats["candidates"] = measured["candidates"]
-            stats["verified"] = measured["verified"]
-            stats["published"] = measured["published"]
     operations["website_candidate_sources"] = t7_source_stats
     mean_requests_by_source = {
         source: round(float(total) / max(1, discovery_fetch_metrics["candidate_counts_by_source"][source]), 3)
@@ -2343,11 +2695,7 @@ def main() -> None:
     third_party_news_report["source_yield"] = {source: dict(counts) for source, counts in sorted(source_totals.items())}
     third_party_news_report["rejection_reasons"] = dict(sorted(rejection_totals.items()))
     operations["third_party_news"] = third_party_news_report
-    fallback_profiles = sum(
-        1
-        for row in organisation_inputs
-        if not row.get("input_error") and str(row.get("organisation_number") or "") not in state
-    )
+    operations["company_site_egress_breaker"] = site_egress_breaker.report()
     report = {
         "run_id": args.run_id,
         "started_at": started_at,
@@ -2359,12 +2707,13 @@ def main() -> None:
         "viewer_path": str(viewer_path.resolve()),
         "viewer_error": viewer_error,
         "expected_count": effective_expected_count,
-        "emitted_envelopes": len(envelopes),
+        "emitted_envelopes": emitted_count,
         "resumed_profiles": resumed_profiles,
         "profiles_fetched_this_run": len(pending_profiles),
         "modules": requested_modules,
         "registry": registry_metadata,
         "network_preflight": preflight,
+        "company_site_egress_breaker": site_egress_breaker.report(),
         "warnings": [nav_warning] if nav_warning else [],
         "operations": operations,
         "failed_to_not_available_by_reason": dict(discovery_fetch_metrics["failed_to_not_available_by_reason"]),
@@ -2377,19 +2726,14 @@ def main() -> None:
             "signal": abort_state["signal"],
             "at": abort_state["at"],
             "exception": abort_state["exception"],
-            "finished_profiles": len(state),
+            "finished_profiles": finished_profiles_count,
             "fallback_profiles": fallback_profiles,
         },
         "cache": {"path": args.cache, "build": cache_lookup.manifest if cache_lookup else None, "stats": dict(cache_stats), "material_changes": len(material_cache_changes), "source_retrieval_times": sorted({key for item in (cache_lookup.records.values() if cache_lookup else []) for key in (item.get("source_retrieval_times") or {})})},
         "search": {"enabled": bool(args.search_fill), "max_queries": max(0, args.search_budget), "wall_cap_seconds": round(search_wall_cap, 3), "configured_members": len(search_pool.members), "skipped_no_key": int(search_stats.get("skipped_no_key") or 0), "stats": dict(search_stats), "results_persisted": search_cache_persisted, "cache_path": str(search_cache_path) if search_cache_persisted else None, "replay_enabled": search_replay_enabled, "default_off": not args.search_fill},
         "search_fill": {"enabled": bool(args.search_fill), "budget": max(0, args.search_budget), "configured_members": len(search_pool.members), "skipped_no_key": int(search_stats.get("skipped_no_key") or 0), "stats": dict(search_stats), "cache_path": str(search_cache_path) if search_cache_persisted else None, "replay_enabled": search_replay_enabled, "default_off": not args.search_fill},
         "discovery": operations["discovery"],
-        "registry_live_failures": [
-            {"organisation_number": profile.get("organisation_number"), "status": (profile.get("evidence", {}).get("registry_live") or {}).get("status"), "note": (profile.get("evidence", {}).get("registry_live") or {}).get("note")}
-            for profile in ordered_profiles
-            if (profile.get("evidence", {}).get("registry_live") or {}).get("status") != "available"
-            or str(((profile.get("evidence", {}).get("registry_live") or {}).get("value") or {}).get("organisation_number") or "") != str(profile.get("organisation_number"))
-        ],
+        "registry_live_failures": registry_live_failures,
     }
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
     Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

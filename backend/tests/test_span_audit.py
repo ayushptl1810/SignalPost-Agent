@@ -68,4 +68,5 @@ def test_official_evidence_keeps_a_fragment_from_the_hashed_raw_response() -> No
         raw_body=raw,
     )
     record = _classified("financials", "official_annual_accounts", result, value={"records": []})
-    assert record["claim_span"] == raw
+    assert record["claim_span"] == record["quote"]["exact"]
+    assert record["claim_span"] != raw
