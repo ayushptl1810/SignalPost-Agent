@@ -108,8 +108,9 @@ def test_no_key_default_keeps_starter_envelopes_byte_identical_to_explicit_off(t
     off_root = tmp_path / "off"
     default_root.mkdir()
     off_root.mkdir()
-    default_output, _default_report_path, default_report, _default_envelopes = _run_batch(default_root, rows, fetch_website=fetch)
-    off_output, _off_report_path, off_report, _off_envelopes = _run_batch(off_root, rows, extra_args=("--no-search-fill",), fetch_website=fetch)
+    starter_shape = ("--envelope-shape", "starter")
+    default_output, _default_report_path, default_report, _default_envelopes = _run_batch(default_root, rows, extra_args=starter_shape, fetch_website=fetch)
+    off_output, _off_report_path, off_report, _off_envelopes = _run_batch(off_root, rows, extra_args=(*starter_shape, "--no-search-fill"), fetch_website=fetch)
 
     def without_clock_fields(path: Path) -> dict:
         row = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
@@ -205,7 +206,7 @@ def test_explicit_search_off_blocks_fake_provider_and_budget_expiry_keeps_termin
     output, _report_path, report, envelopes = _run_batch(
         tmp_path,
         [("926790137", "Musikk i Innlandet AS"), ("926790138", "Another Innlandet AS")],
-        extra_args=("--no-search-fill", "--run-budget-seconds", "0.5"),
+        extra_args=("--envelope-shape", "starter", "--no-search-fill", "--run-budget-seconds", "0.5"),
         fetch_website=fetch,
         pool=pool,
         environment={"SERPER_API_KEY": "fake-key"},

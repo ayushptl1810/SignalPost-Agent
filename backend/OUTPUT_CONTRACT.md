@@ -1,7 +1,12 @@
 # Output contract
 
-The default primary output emits one starter-shaped JSON object per input
-organisation number. Its top-level keys are exactly:
+The default primary output emits one hybrid-shaped JSON object per input
+organisation number. Hybrid keeps the starter keys below and adds the public
+claim/evidence contract. Use `--envelope-shape starter` or
+`SIGNALPOST_ENVELOPE_SHAPE=starter` to roll back to the starter primary file
+and its rich `.full.jsonl` sidecar.
+
+The starter-compatible core has these top-level keys:
 
 ```text
 run_id, organisation_number, state, started_at, completed_at, modules, profile
@@ -45,10 +50,17 @@ Each website page has exactly `url`, `title`, `main_text_excerpt`,
 claims, full evidence array, run, operations, changes, errors, external, or
 unknown_areas blocks.
 
-Use `--envelope-shape full` or `SIGNALPOST_ENVELOPE_SHAPE=full` when the rich
-contract is required. In default starter mode the same rich envelopes are
-written beside the primary output as `<stem>.full.jsonl`; the API and standalone
-viewer adapt either shape. The full contract's scored claims retain the rules below.
+The default hybrid output adds exactly these top-level contract keys:
+
+```text
+run, claims, evidence, changes, errors, operations, availability, legal_name,
+source_snapshots
+```
+
+Hybrid does not write a second sidecar. Use `--envelope-shape full` or
+`SIGNALPOST_ENVELOPE_SHAPE=full` when the unprojected rich contract is required;
+the API and standalone viewer adapt either shape. The full contract's scored
+claims retain the rules below.
 
 Allowed availability states are `available`, `not_available`, `blocked`,
 `not_applicable`, `ambiguous`, `failed` and `not_checked`. A checked source

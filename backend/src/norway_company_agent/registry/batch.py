@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
@@ -395,6 +396,10 @@ def _starter_evidence_record(
     return projected
 
 
+def _primary_switch_enabled(name: str, default: bool = True) -> bool:
+    return str(os.environ.get(name, "1" if default else "0")).strip() != "0"
+
+
 _PRIMARY_MODULE_CLAIM_FIELDS = {
     "registry": ("legal_identity",),
     "registry_live": ("legal_identity",),
@@ -559,6 +564,19 @@ def _hybrid_evidence_rows(envelope: dict[str, Any]) -> tuple[list[dict[str, Any]
             continue
         identifier = str(row.get("id") or "ev-hybrid-" + hashlib.sha256(fingerprint.encode()).hexdigest()[:16])
         row["id"] = identifier
+        archive_path = row.get("archive_path") or row.get("text_archive_path")
+        if archive_path and not row.get("snapshot_path"):
+            archive = Path(str(archive_path))
+            evidence_root = Path(os.environ.get("SIGNALPOST_EVIDENCE_DIR", "out/evidence"))
+            try:
+                snapshot_path = archive.relative_to(evidence_root)
+            except ValueError:
+                parts = archive.parts
+                if "evidence" in parts:
+                    snapshot_path = Path(*parts[parts.index("evidence") + 1:])
+                else:
+                    snapshot_path = archive
+            row["snapshot_path"] = snapshot_path.as_posix()
         seen[fingerprint] = identifier
         if item.get("id"):
             aliases[str(item["id"])] = identifier
@@ -596,11 +614,13 @@ def _hybrid_atomic_claim(
             references.append(mapped)
     reason = note or str(source.get("note") or "")
     if availability == "available":
-        if value is None or not references or not all(_hybrid_evidence_valid(evidence_by_id[reference]) for reference in references):
+        scored_string = field not in SCORED_EXTERNAL_FIELDS or (isinstance(value, str) and bool(value.strip()))
+        if value is None or not scored_string or not references or not all(_hybrid_evidence_valid(evidence_by_id[reference]) for reference in references):
             availability = "not_available"
             value = None
+            references = []
             reason = reason or "Evidence failed hybrid verifiability checks."
-    else:
+    elif availability != "ambiguous":
         value = None
     claim = {
         "field": field,
@@ -700,6 +720,16 @@ def _hybrid_atomic_claims(
             ))
     if not financial_records and financial_claim:
         claims.append(_hybrid_atomic_claim(field="financial_figure", value=None, source_claim=financial_claim, aliases=aliases, evidence_by_id=evidence_by_id, note="No financial records were returned by the checked source."))
+    if financial_claim and financial_claim.get("availability") == "ambiguous":
+        # Preserve stale-vs-registry financials and their explanatory note so
+        # an ambiguous claim is distinguishable from an unavailable one.
+        claims.append(_hybrid_atomic_claim(
+            field="latest_annual_accounts",
+            value=financial_claim.get("value"),
+            source_claim=financial_claim,
+            aliases=aliases,
+            evidence_by_id=evidence_by_id,
+        ))
 
     roles_claim = _hybrid_first(index, "leadership")
     roles_source = profile_evidence.get("roles") if isinstance(profile_evidence.get("roles"), dict) else {}
@@ -805,7 +835,11 @@ def _hybrid_snapshots(evidence_rows: list[dict[str, Any]]) -> list[dict[str, Any
 def to_hybrid_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
     """Add the S37 atomic contract without changing the starter projection."""
     source = envelope if isinstance(envelope, dict) else {}
-    result = to_starter_envelope(source, primary_families=False)
+    result = to_starter_envelope(
+        source,
+        primary_families=_primary_switch_enabled("SIGNALPOST_PRIMARY_FAMILIES"),
+        primary_quotes=_primary_switch_enabled("SIGNALPOST_PRIMARY_QUOTES"),
+    )
     evidence_rows, aliases = _hybrid_evidence_rows(source)
     claims = _hybrid_atomic_claims(source, evidence_rows, aliases)
     availability_counts: Counter[str] = Counter(str(item.get("availability") or "not_checked") for item in claims)

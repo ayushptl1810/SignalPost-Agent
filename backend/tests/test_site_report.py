@@ -27,6 +27,27 @@ class SiteReportTests(unittest.TestCase):
         self.assertNotIn('<script src="http', report)
         self.assertNotIn('<link href="http', report)
 
+    def test_viewer_reads_hybrid_and_starter_rows(self) -> None:
+        evidence = [{"id": "ev-1", "source_url": "https://example.no/", "retrieved_at": "2026-10-01T00:00:00Z", "content_sha256": "a" * 64, "claim_span": "Example"}]
+        hybrid = {
+            "organisation_number": "912345678",
+            "profile": {"name": "Example AS", "municipality": "Oslo", "raw": {}},
+            "claims": [{"field": "official_website", "availability": "available", "value": "https://example.no/", "evidence_ids": ["ev-1"]}],
+            "evidence": evidence,
+        }
+        starter = {
+            "organisation_number": "912345678",
+            "profile": {
+                "name": "Example AS",
+                "municipality": "Oslo",
+                "evidence": {"website": {"status": "available", "source_url": "https://example.no/", "retrieved_at": "2026-10-01T00:00:00Z", "value": {"final_url": "https://example.no/", "pages": []}, "content_sha256": "a" * 64}},
+            },
+        }
+        hybrid_report = build_report([hybrid])
+        starter_report = build_report([starter])
+        self.assertIn('"field":"official_website"', hybrid_report)
+        self.assertIn('"field":"official_website"', starter_report)
+
     def test_builderr_style_viewer_paginates_large_fixture_and_exposes_filters_and_table(self) -> None:
         # Fixture: Builderr sample prototype, expanded to the S39 300+ profile requirement.
         rows = []

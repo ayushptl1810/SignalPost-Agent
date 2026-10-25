@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -77,10 +78,126 @@ def _posting_count(value: Any) -> int:
     return sum(len(value.get(key) or []) for key in ("postings", "company_site_postings", "nav_ads", "ads") if isinstance(value.get(key), list))
 
 
+def _starter_status(record: dict[str, Any] | None) -> str:
+    status = str((record or {}).get("status") or "not_checked")
+    return {
+        "available": "available",
+        "not_found": "not_available",
+        "not_available": "not_available",
+        "not_fetched": "not_available",
+        "not_checked": "not_available",
+        "blocked": "blocked",
+        "blocked_robots": "blocked",
+        "blocked_policy": "blocked",
+        "not_applicable": "not_applicable",
+        "ambiguous": "ambiguous",
+        "failed": "failed",
+        "source_error": "failed",
+    }.get(status, "failed")
+
+
+def _starter_view_contract(row: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Project a starter envelope into the viewer's existing claim/evidence model."""
+    profile = row.get("profile") if isinstance(row.get("profile"), dict) else {}
+    records = profile.get("evidence") if isinstance(profile.get("evidence"), dict) else {}
+    claims: list[dict[str, Any]] = []
+    evidence: list[dict[str, Any]] = []
+    index = 0
+
+    def add_claim(field: str, value: Any, record: dict[str, Any] | None, *, details: dict[str, Any] | None = None, span: Any = None, source_url: Any = None) -> None:
+        nonlocal index
+        source = record if isinstance(record, dict) else {}
+        availability = _starter_status(source)
+        if availability not in {"available", "ambiguous"}:
+            value = None
+        if availability == "available" and value in (None, ""):
+            availability = "not_available"
+        seed = json.dumps([row.get("organisation_number"), field, index, source.get("source_url"), value], ensure_ascii=False, sort_keys=True, default=str)
+        evidence_id = "starter-" + hashlib.sha256(seed.encode()).hexdigest()[:16]
+        evidence.append({
+            "id": evidence_id,
+            "source_url": source_url or source.get("source_url"),
+            "source_class": source.get("source_class") or source.get("source_type"),
+            "retrieved_at": source.get("retrieved_at"),
+            "content_sha256": source.get("content_sha256"),
+            "claim_span": span or source.get("claim_span"),
+            "effective_at": source.get("effective_at"),
+            "snapshot_path": source.get("snapshot_path") or source.get("archive_path"),
+        })
+        claim = {"field": field, "value": value, "availability": availability, "evidence_ids": [evidence_id] if availability in {"available", "ambiguous"} else []}
+        if details:
+            claim["value_details"] = details
+        claims.append(claim)
+        index += 1
+
+    registry = records.get("registry") if isinstance(records.get("registry"), dict) else None
+    if registry:
+        add_claim("legal_identity", registry.get("value"), registry, span=registry.get("claim_span"))
+
+    financials = records.get("financials") if isinstance(records.get("financials"), dict) else None
+    financial_value = financials.get("value") if isinstance(financials, dict) else None
+    financial_records = financial_value.get("records") if isinstance(financial_value, dict) else []
+    if financial_records:
+        ordered = [item for item in financial_records if isinstance(item, dict)]
+        ordered.sort(key=lambda item: str(((item.get("period") or {}).get("tilDato") if isinstance(item.get("period"), dict) else item.get("period")) or ""), reverse=True)
+        add_claim("latest_annual_accounts", ordered[0], financials)
+        add_claim("accounts_history", ordered[1:], financials)
+    elif financials:
+        add_claim("latest_annual_accounts", financial_value, financials)
+
+    roles = records.get("roles") if isinstance(records.get("roles"), dict) else None
+    if roles:
+        add_claim("leadership", roles.get("value"), roles)
+    locations = records.get("locations") if isinstance(records.get("locations"), dict) else None
+    if locations:
+        add_claim("registered_workplaces", locations.get("value"), locations)
+
+    website = records.get("website") if isinstance(records.get("website"), dict) else None
+    website_value = website.get("value") if isinstance(website, dict) and isinstance(website.get("value"), dict) else {}
+    if website:
+        website_url = website_value.get("final_url") or website.get("source_url")
+        add_claim("official_website", website_url, website, span=website.get("claim_span"), source_url=website.get("source_url") or website_url)
+        links = website_value.get("social_links") or website_value.get("discovered_social_links") or []
+        for link in links:
+            if isinstance(link, dict) and link.get("url"):
+                add_claim("social_profile", str(link["url"]), website, details={"platform": link.get("platform")}, span=link.get("claim_span"), source_url=website.get("source_url"))
+
+    family_social = records.get("social_profile") if isinstance(records.get("social_profile"), dict) else None
+    for link in ((family_social or {}).get("value") or {}).get("profiles") or []:
+        if isinstance(link, dict) and link.get("url"):
+            add_claim("social_profile", str(link["url"]), family_social, details={"platform": link.get("platform")}, source_url=family_social.get("source_url"))
+
+    activity = records.get("public_activity") if isinstance(records.get("public_activity"), dict) else None
+    family_news = records.get("dated_news") if isinstance(records.get("dated_news"), dict) else None
+    news_source = family_news or activity
+    news_items = ((news_source or {}).get("value") or {}).get("items") or []
+    for item in news_items:
+        if isinstance(item, dict) and item.get("title"):
+            published = item.get("published_at") or item.get("date")
+            add_claim("dated_news", f"{item['title']} ({published})" if published else str(item["title"]), news_source, details={"title": item.get("title"), "published_at": published, "url": item.get("url")}, span=item.get("claim_span") or item.get("title"), source_url=news_source.get("source_url"))
+
+    hiring = records.get("hiring") if isinstance(records.get("hiring"), dict) else None
+    family_hiring = records.get("hiring") if isinstance(records.get("hiring"), dict) else hiring
+    hiring_value = (family_hiring or {}).get("value") if family_hiring else None
+    if isinstance(hiring_value, dict):
+        careers_url = hiring_value.get("careers_url") or hiring_value.get("careers_page_url")
+        if careers_url:
+            add_claim("hiring_signal", str(careers_url), family_hiring, details={"kind": "careers_page"}, source_url=family_hiring.get("source_url"))
+        for posting in hiring_value.get("postings") or []:
+            if isinstance(posting, dict) and posting.get("url"):
+                add_claim("hiring_signal", str(posting["url"]), family_hiring, details={"kind": "posting", "title": posting.get("title")}, span=posting.get("claim_span") or posting.get("title"), source_url=family_hiring.get("source_url"))
+    return claims, evidence
+
+
 def _payload_iter(rows: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
     for row in rows:
         profile = row.get("profile") or {}
         raw = profile.get("raw") or {}
+        if isinstance(row.get("claims"), list):
+            source_claims = row.get("claims") or []
+            source_evidence = row.get("evidence") or []
+        else:
+            source_claims, source_evidence = _starter_view_contract(row)
         claims = {
             str(claim.get("field")): {
                 "field": claim.get("field"),
@@ -92,12 +209,12 @@ def _payload_iter(rows: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
                 "note": claim.get("note"),
                 "stale_vs_registry": bool(claim.get("stale_vs_registry")),
             }
-            for claim in row.get("claims") or []
+            for claim in source_claims
             if isinstance(claim, dict) and claim.get("field")
         }
         referenced = {ref for claim in claims.values() for ref in claim.get("evidence_ids") or []}
         evidence = []
-        for item in row.get("evidence") or []:
+        for item in source_evidence:
             if not isinstance(item, dict) or item.get("id") not in referenced:
                 continue
             evidence.append({

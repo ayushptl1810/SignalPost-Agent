@@ -120,9 +120,9 @@ def resolve_registry_floor_enabled(no_flag: bool, env: Mapping[str, str] | None 
 
 
 def resolve_envelope_shape(flag_value: str | None, env: Mapping[str, str] | None = None) -> str:
-    """Resolve the public envelope shape, defaulting to the starter contract."""
+    """Resolve the public envelope shape, defaulting to the hybrid contract."""
     values = os.environ if env is None else env
-    shape = str(flag_value or values.get("SIGNALPOST_ENVELOPE_SHAPE", "starter")).strip().casefold()
+    shape = str(flag_value or values.get("SIGNALPOST_ENVELOPE_SHAPE", "hybrid")).strip().casefold()
     if shape not in {"starter", "full", "hybrid"}:
         raise ValueError("SIGNALPOST_ENVELOPE_SHAPE/--envelope-shape must be 'starter', 'full', or 'hybrid'")
     return shape
@@ -1011,7 +1011,7 @@ def stream_output_snapshot(
     changes_by_org: Mapping[str, list[dict]] | None = None,
     release_profiles: bool = False,
 ) -> tuple[Path | None, dict[str, Any], int]:
-    """Write profiles, envelopes, and starter sidecars one row at a time.
+    """Write profiles, envelopes, and the starter sidecar one row at a time.
 
     The old checkpoint path materialized three full lists at once.  This keeps
     only the current profile/envelope and compact validation errors in memory;
@@ -1634,7 +1634,7 @@ def main() -> None:
     parser.add_argument("--cache", help="Declared universe cache directory or JSONL.gz")
     parser.add_argument("--cache-timeout", type=float, default=8.0, help="Per-company cache re-verification budget")
     parser.add_argument("--discovery", choices=("off", "g3", "g4"), default="g4", help="Live registry/NAV/name candidate discovery gate")
-    parser.add_argument("--envelope-shape", choices=("starter", "full", "hybrid"), default=None, help="Primary envelope shape (default: starter; SIGNALPOST_ENVELOPE_SHAPE also supported)")
+    parser.add_argument("--envelope-shape", choices=("starter", "full", "hybrid"), default=None, help="Primary envelope shape (default: hybrid; starter is the rollback; SIGNALPOST_ENVELOPE_SHAPE also supported)")
     parser.add_argument("--no-g4-name-postcode", action="store_true", help="Disable the audited name-derived .no plus postcode G4 rule")
     parser.add_argument("--no-g4-registry-floor", action="store_true", help="Disable the registry-declared website floor rule")
     parser.add_argument("--g4-name-variants", action="store_true", help="Opt in to bounded long-tail name-derived domain variants")

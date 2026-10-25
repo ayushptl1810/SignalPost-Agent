@@ -99,12 +99,24 @@ def test_registry_abbreviation_page_publishes_with_email_domain_tie() -> None:
 
 def test_registry_redirect_to_new_domain_publishes_from_declared_host() -> None:
     profile = _profile("923609016", "Appelx AS", "https://appelx.no/", email="hello@studiox.no")
-    page = _page("https://appelx.no/", "https://studiox.no/", "StudioX", "StudioX hello@studiox.no")
+    page = _page("https://appelx.no/", "https://studiox.no/", "Appelx AS", "Appelx AS Org.nr 923 609 016 1366 Bærum")
+    page["value"]["redirect_chain"] = ["https://appelx.no/", "https://studiox.no/"]
 
     result = _assess(profile, page)
 
-    assert result["rule"] == "g4_registry_declared_floor"
+    assert result["rule"] in {"g4_registry_declared", "g4_registry_declared_floor"}
     assert result["published_url"] == "https://studiox.no/"
+
+
+def test_registry_redirect_without_destination_identity_proof_is_rejected() -> None:
+    profile = _profile("923609016", "Appelx AS", "https://appelx.no/", email="hello@studiox.no")
+    page = _page("https://appelx.no/", "https://studiox.no/", "StudioX", "StudioX hello@studiox.no")
+    page["value"]["redirect_chain"] = ["https://appelx.no/", "https://studiox.no/"]
+
+    result = _assess(profile, page)
+
+    assert not result["g4_signals"]["registry_declared_floor"]["publishable"]
+    assert result["rule"] != "g4_registry_declared_floor"
 
 
 def test_registry_floor_rejects_coop_manager_different_number_directory_and_flag_off() -> None:
@@ -156,7 +168,8 @@ def test_two_registry_floor_claimants_are_both_demoted() -> None:
     profiles = []
     for org, name, declared in (("923609016", "Appelx AS", "appelx.no"), ("923609024", "Anotherx AS", "anotherx.no")):
         profile = _profile(org, name, f"https://{declared}/", email="hello@studiox.no")
-        page = _page(f"https://{declared}/", "https://studiox.no/", "StudioX", "StudioX hello@studiox.no")
+        page = _page(f"https://{declared}/", "https://studiox.no/", "StudioX", f"{name} 1366 StudioX")
+        page["value"]["redirect_chain"] = [f"https://{declared}/", "https://studiox.no/"]
         result = _assess(profile, page)
         assert result["rule"] == "g4_registry_declared_floor"
         profile["evidence"]["website"] = deepcopy(page)

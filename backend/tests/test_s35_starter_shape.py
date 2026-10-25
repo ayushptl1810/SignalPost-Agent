@@ -153,11 +153,11 @@ def test_shape_checker_uses_the_committed_key_set_fixture() -> None:
     assert check_rows([extra], fixture)
 
 
-def test_output_selector_defaults_to_starter_and_writes_a_full_sidecar(tmp_path: Path) -> None:
+def test_explicit_starter_output_writes_a_full_sidecar(tmp_path: Path) -> None:
     rich = _full_envelope()
     output = tmp_path / "envelopes.jsonl"
 
-    sidecar = batch.write_envelope_outputs(output, [rich], batch.resolve_envelope_shape(None, {}))
+    sidecar = batch.write_envelope_outputs(output, [rich], "starter")
 
     assert sidecar == tmp_path / "envelopes.full.jsonl"
     primary = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
@@ -171,7 +171,8 @@ def test_output_selector_defaults_to_starter_and_writes_a_full_sidecar(tmp_path:
 
 
 def test_output_shape_flag_and_environment_override() -> None:
-    assert batch.resolve_envelope_shape(None, {}) == "starter"
+    assert batch.resolve_envelope_shape(None, {}) == "hybrid"
+    assert batch.resolve_envelope_shape("starter", {}) == "starter"
     assert batch.resolve_envelope_shape("full", {}) == "full"
     assert batch.resolve_envelope_shape(None, {"SIGNALPOST_ENVELOPE_SHAPE": "full"}) == "full"
 

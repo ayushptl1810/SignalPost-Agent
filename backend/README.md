@@ -8,11 +8,12 @@ Run commands from `backend/`. The minimal keyless command is:
 uv run python scripts/run/run_competition_batch.py --organisations <organisations.jsonl>
 ```
 
-The runner emits the primary starter envelope at `out/envelopes.jsonl`, the
-rich sidecar at `out/envelopes.full.jsonl`, profiles at `out/profiles.jsonl`,
-a run report at `out/run-report.json`, and the standalone viewer at
-`out/viewer.html`. The viewer is deterministic, works from `file://`, and
-contains no server, CDN, model call, proxy, or API key.
+The runner emits the primary hybrid envelope at `out/envelopes.jsonl`, profiles
+at `out/profiles.jsonl`, a run report at `out/run-report.json`, and the
+standalone viewer at `out/viewer.html`. Use `--envelope-shape starter` (or
+`SIGNALPOST_ENVELOPE_SHAPE=starter`) for the original starter file plus its
+rich `.full.jsonl` sidecar. The viewer is deterministic, works from `file://`,
+and contains no server, CDN, model call, proxy, or API key.
 
 Useful flags and environment overrides:
 
@@ -26,7 +27,7 @@ Useful flags and environment overrides:
 | `--report PATH` | — | Run report JSON |
 | `--modules LIST` | — | Comma-separated module list |
 | `--discovery {off,g3,g4}` | — | Website discovery gate |
-| `--envelope-shape {starter,full,hybrid}` | `SIGNALPOST_ENVELOPE_SHAPE` | Primary envelope shape; hybrid remains opt-in |
+| `--envelope-shape {starter,full,hybrid}` | `SIGNALPOST_ENVELOPE_SHAPE` | Primary envelope shape; hybrid is the default, starter is the rollback |
 | `--resume` | — | Reuse complete profile rows |
 | `--checkpoint-every N` | — | Checkpoint interval |
 | `--previous-profiles PATH` | — | Material-change comparison source |

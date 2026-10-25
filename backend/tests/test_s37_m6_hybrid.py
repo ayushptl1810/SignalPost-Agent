@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -109,7 +111,7 @@ def _rich() -> dict:
 def test_hybrid_keeps_starter_core_and_passes_both_checkers() -> None:
     rich = _rich()
     hybrid = to_hybrid_envelope(rich)
-    starter = to_starter_envelope(rich, primary_families=False)
+    starter = to_starter_envelope(rich)
     shape = json.loads((batch.ROOT / "tests/fixtures/starter_shape.json").read_text(encoding="utf-8"))
 
     assert {key: hybrid[key] for key in starter} == starter
@@ -139,10 +141,55 @@ def test_hybrid_claims_are_atomic_deduplicated_and_null_consistent() -> None:
     assert all("effective_at" in row for row in hybrid["evidence"])
 
 
-def test_hybrid_writer_is_opt_in_and_does_not_create_a_sidecar(tmp_path) -> None:
+def test_hybrid_is_default_and_starter_remains_an_explicit_rollback(tmp_path) -> None:
     output = tmp_path / "hybrid.jsonl"
-    assert batch.resolve_envelope_shape(None, {}) == "starter"
+    assert batch.resolve_envelope_shape(None, {}) == "hybrid"
+    assert batch.resolve_envelope_shape(None, {"SIGNALPOST_ENVELOPE_SHAPE": "starter"}) == "starter"
     assert batch.resolve_envelope_shape("hybrid", {}) == "hybrid"
-    assert batch.write_envelope_outputs(output, [_rich()], "hybrid") is None
+    assert batch.write_envelope_outputs(output, [_rich()], batch.resolve_envelope_shape(None, {})) is None
     assert not (tmp_path / "hybrid.full.jsonl").exists()
-    assert json.loads(output.read_text(encoding="utf-8").splitlines()[0])["claims"]
+    written = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
+    assert written["claims"]
+    assert set(written["profile"]["evidence"]) == set(STARTER_MODULES) | {"social_profile", "dated_news", "hiring"}
+
+    starter_output = tmp_path / "starter.jsonl"
+    assert batch.write_envelope_outputs(starter_output, [_rich()], "starter") == tmp_path / "starter.full.jsonl"
+    assert "claims" not in json.loads(starter_output.read_text(encoding="utf-8").splitlines()[0])
+
+
+def test_hybrid_keeps_ambiguous_values_and_scored_claims_are_strings() -> None:
+    profile = _profile()
+    profile["latest_submitted_accounts"] = {"year": 2026}
+    rich = terminal_envelope(
+        profile,
+        run_id="m6-ambiguous",
+        modules=STARTER_MODULES,
+        started_at="2026-10-17T00:00:00Z",
+        completed_at="2026-10-17T00:01:00Z",
+    )
+    hybrid = to_hybrid_envelope(rich)
+
+    latest = next(item for item in hybrid["claims"] if item["field"] == "latest_annual_accounts")
+    assert latest["availability"] == "ambiguous"
+    assert latest["value"]
+    for claim in hybrid["claims"]:
+        if claim["availability"] == "available" and claim["field"] in {"official_website", "social_profile", "dated_news", "hiring_signal"}:
+            assert isinstance(claim["value"], str)
+
+
+def test_hybrid_adds_snapshot_path_for_archived_evidence() -> None:
+    rich = _rich()
+    row = next(item for item in rich["evidence"] if item["source_url"] == "https://hybrid.example/")
+    archive_path = "out/evidence/" + ("a" * 64) + ".bin"
+    row["archive_path"] = archive_path
+    hybrid = to_hybrid_envelope(rich)
+    published = next(item for item in hybrid["evidence"] if item["source_url"] == row["source_url"])
+    assert published["snapshot_path"] == ("a" * 64) + ".bin"
+
+
+def test_hybrid_shape_passes_starter_checker_with_both_quote_switches() -> None:
+    shape = json.loads((batch.ROOT / "tests/fixtures/starter_shape.json").read_text(encoding="utf-8"))
+    for setting in ("0", "1"):
+        with patch.dict(os.environ, {"SIGNALPOST_PRIMARY_QUOTES": setting}, clear=False):
+            hybrid = to_hybrid_envelope(_rich())
+            assert check_rows([hybrid], shape) == []

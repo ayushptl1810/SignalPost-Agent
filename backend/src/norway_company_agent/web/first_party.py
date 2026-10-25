@@ -397,6 +397,73 @@ def _registry_declared_website(profile: dict[str, Any]) -> str:
     return normalize_homepage(_first(profile.get("website"), raw.get("hjemmeside"), raw.get("Hjemmeside")))
 
 
+def _registry_redirect_identity_proof(
+    profile: dict[str, Any],
+    website: dict[str, Any],
+    *,
+    text: str,
+    signals: dict[str, Any],
+) -> dict[str, Any]:
+    """Require exact destination identity when a declared site crosses domains."""
+    declared_url = _registry_declared_website(profile)
+    value = website.get("value") or {}
+    final_url = str(value.get("final_url") or website.get("source_url") or "")
+    declared_domain = registered_domain(declared_url) if declared_url else ""
+    final_domain = registered_domain(final_url) if final_url else ""
+    same_domain = bool(declared_domain and final_domain and declared_domain == final_domain)
+    raw_chain = value.get("redirect_chain")
+    redirect_chain = [str(item) for item in raw_chain if str(item).strip()] if isinstance(raw_chain, list) else []
+    chain_domains = [registered_domain(item) for item in redirect_chain]
+    chain_is_valid = bool(
+        len(redirect_chain) >= 2
+        and chain_domains[0] == declared_domain
+        and chain_domains[-1] == final_domain
+        and final_domain != declared_domain
+    )
+    organisation_number = digits_only(profile.get("organisation_number"))
+    page_numbers = extract_org_numbers(text)
+    exact_org_number = bool(
+        signals.get("legal_org_number_match")
+        or signals.get("structured_organisation_number_match")
+        or (organisation_number and organisation_number in page_numbers)
+    )
+    street, postcode, place, municipality = _registry_address(profile, _registry_raw(profile))
+    legal_tokens = {token for token in _tokens(profile.get("name")) if token not in LEGAL_FORM_SUFFIXES}
+    page_tokens = set(_tokens(text))
+    full_legal_name = bool(legal_tokens and legal_tokens <= page_tokens)
+    postcode_match = bool(
+        postcode
+        and re.search(
+            rf"(?<!\d){re.escape(re.sub(r'\D', '', postcode))}(?!\d)",
+            re.sub(r"\s+", " ", text),
+        )
+    )
+    address_match = bool(_address_match(text, street, postcode, place, municipality))
+    name_address = bool(full_legal_name and (postcode_match or address_match))
+    passed = bool(same_domain or (chain_is_valid and (exact_org_number or name_address)))
+    if same_domain:
+        proof_kind = "same_registered_domain"
+    elif exact_org_number:
+        proof_kind = "organisation_number"
+    elif name_address:
+        proof_kind = "legal_name_and_address"
+    else:
+        proof_kind = None
+    return {
+        "required": not same_domain,
+        "passed": passed,
+        "kind": proof_kind,
+        "declared_domain": declared_domain,
+        "final_domain": final_domain,
+        "redirect_chain": redirect_chain,
+        "chain_is_valid": chain_is_valid,
+        "exact_org_number": exact_org_number,
+        "full_legal_name": full_legal_name,
+        "postcode_match": postcode_match,
+        "address_match": address_match,
+    }
+
+
 def _registry_declared_signals(profile: dict[str, Any], website: dict[str, Any], *, text: str, signals: dict[str, Any]) -> dict[str, Any]:
     declared_url = _registry_declared_website(profile)
     value = website.get("value") or {}
@@ -429,7 +496,8 @@ def _registry_declared_signals(profile: dict[str, Any], website: dict[str, Any],
     other_numbers = len(page_numbers - {organisation_number} - _group_numbers(profile))
     corroborated = bool(org_corroboration or distinctive_name or signals.get("registry_email_domain_match") or signals.get("phone_match") or signals.get("registered_person_match") or postcode_match)
     same_declared_site = bool(declared_domain and final_domain == declared_domain)
-    final_url_is_allowed = same_declared_site or (bool(final_domain) and cross_domain_allowed)
+    redirect_identity_proof = _registry_redirect_identity_proof(profile, website, text=text, signals=signals)
+    final_url_is_allowed = same_declared_site or (bool(final_domain) and cross_domain_allowed and redirect_identity_proof.get("passed"))
     return {
         "declared_url": declared_url,
         "declared_domain": declared_domain,
@@ -437,6 +505,7 @@ def _registry_declared_signals(profile: dict[str, Any], website: dict[str, Any],
         "fetched_2xx": fetched_2xx,
         "same_declared_site": same_declared_site,
         "cross_domain_allowed": cross_domain_allowed,
+        "redirect_identity_proof": redirect_identity_proof,
         "parking": parking,
         "other_page_organisation_numbers": other_numbers,
         "distinctive_name_token": distinctive_name,
@@ -446,6 +515,7 @@ def _registry_declared_signals(profile: dict[str, Any], website: dict[str, Any],
         "publishable": bool(
             declared_domain
             and final_url_is_allowed
+            and same_declared_site
             and fetched_2xx
             # The registry declaration replaces the name-identity check; corroboration below is required instead.
             and not parking
@@ -513,6 +583,7 @@ def _registry_declared_floor_signals(
     page_blocked_host = _host_is_blocked((parsed_final_url.hostname or "").casefold().removeprefix("www."))
     page_third_party_marker = _page_third_party_marker(website)
     page_parking_marker = any(marker in text.casefold() for marker in PARKING_MARKERS)
+    redirect_identity_proof = _registry_redirect_identity_proof(profile, website, text=text, signals=signals)
     vetoes = {
         "blocked_host": bool(signals.get("blocked_host") or page_blocked_host),
         "directory_marker": bool(signals.get("directory_marker") or page_directory_marker),
@@ -538,6 +609,7 @@ def _registry_declared_floor_signals(
         and requested_from_declared_host
         and fetched_2xx
         and support_match
+        and redirect_identity_proof.get("passed")
         and not any(vetoes.values())
     )
     return {
@@ -553,6 +625,7 @@ def _registry_declared_floor_signals(
         "phone_match": bool(signals.get("phone_match")),
         "address_match": bool(signals.get("address_match") or _address_match(text, _street, postcode, place, municipality)),
         "support_match": support_match,
+        "redirect_identity_proof": redirect_identity_proof,
         "page_organisation_numbers": sorted(page_numbers),
         "vetoes": vetoes,
         **vetoes,

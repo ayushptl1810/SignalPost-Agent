@@ -40,11 +40,11 @@ run_clean() {
   env -i PATH="$uv_dir:/usr/bin:/bin" HOME="$tmp/home" XDG_CACHE_HOME="$tmp/cache" TMPDIR="$tmp/tmp" ${UV_HTTP_TIMEOUT:+UV_HTTP_TIMEOUT="$UV_HTTP_TIMEOUT"} "$uv_path" "$@"
 }
 
-echo "[1/7] uv sync"
+echo "[1/10] uv sync"
 run_clean sync
-echo "[2/7] pytest"
+echo "[2/10] pytest"
 run_clean run --with pytest pytest -q
-echo "[3/7] determinism smoke-10"
+echo "[3/10] determinism smoke-10"
 determinism_organisations="submission/smoke-10/organisations.jsonl"
 [[ -f "$determinism_organisations" ]] || determinism_organisations="$organisations"
 run_clean run python scripts/analysis/determinism_check.py \
@@ -53,7 +53,7 @@ run_clean run python scripts/analysis/determinism_check.py \
   --limit 10 \
   --discovery g4 \
   --nav-index data/nav-employer-index.jsonl
-echo "[4/7] 100-company G4 smoke"
+echo "[4/10] 100-company G4 smoke"
 mkdir -p out/clean-machine
 run_clean run python scripts/run/run_competition_batch.py \
   --organisations "$organisations" \
@@ -65,7 +65,7 @@ run_clean run python scripts/run/run_competition_batch.py \
   --expected-count 100 \
   --discovery g4 \
   --nav-index data/nav-employer-index.jsonl
-echo "[5/7] envelope validator"
+echo "[5/10] envelope validator"
 run_clean run python - out/clean-machine/envelopes.jsonl <<'PY'
 import json
 import sys
@@ -79,19 +79,24 @@ if not result["passed"]:
     raise SystemExit(json.dumps(result, indent=2))
 print(json.dumps(result))
 PY
-echo "[6/9] starter shape check"
+echo "[6/10] starter shape check"
 run_clean run python scripts/analysis/starter_shape_check.py \
   out/clean-machine/envelopes.jsonl
-echo "[7/9] saved starter path/type conformance"
+echo "[7/10] saved starter path/type conformance"
 run_clean run python scripts/analysis/starter_fixture_check.py \
   --starter tests/fixtures/starter_10/envelopes.jsonl \
   --primary out/clean-machine/envelopes.jsonl \
   --organisations tests/fixtures/starter_10/orgs10.jsonl
-echo "[8/9] primary receipt completeness"
+echo "[8/10] primary receipt completeness"
 run_clean run python scripts/analysis/receipt_check.py \
   out/clean-machine/envelopes.jsonl
-echo "[9/9] full-shape contract self-check"
+echo "[9/10] public citation check"
+run_clean run python scripts/analysis/public_citation_check.py \
+  --envelopes out/clean-machine/envelopes.jsonl \
+  --snapshot-dir out/evidence \
+  --output out/clean-machine/public-citation.json
+echo "[10/10] hybrid contract self-check"
 run_clean run python scripts/analysis/contract_check.py \
-  --envelopes out/clean-machine/envelopes.full.jsonl \
+  --envelopes out/clean-machine/envelopes.jsonl \
   --organisations "$organisations"
 echo "PASS"

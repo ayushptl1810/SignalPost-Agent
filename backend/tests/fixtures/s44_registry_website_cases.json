@@ -1,0 +1,128 @@
+{
+  "appelx_redirect": {
+    "profile": {
+      "organisation_number": "914561302",
+      "name": "APPELX AS",
+      "legal_form": "AS",
+      "website": "www.appelx.no",
+      "email": "post@appelx.com",
+      "postal_code": "1712",
+      "municipality": "SARPSBORG",
+      "raw": {
+        "hjemmeside": "www.appelx.no",
+        "epostadresse": "post@appelx.com",
+        "forretningsadresse.adresse": "Bjørnstadveien 16",
+        "forretningsadresse.postnummer": "1712",
+        "forretningsadresse.poststed": "GRÅLUM",
+        "forretningsadresse.kommune": "SARPSBORG"
+      }
+    },
+    "page": {
+      "status": "available",
+      "value": {
+        "final_url": "https://studiox.no/",
+        "title": "APPELX AS",
+        "description": "APPELX AS",
+        "main_text_excerpt": "APPELX AS Org.nr 914 561 302 Bjørnstadveien 16 1712 GRÅLUM",
+        "identity_text_excerpt": "APPELX AS Org.nr 914 561 302 Bjørnstadveien 16 1712 GRÅLUM",
+        "redirect_chain": ["https://www.appelx.no/", "https://studiox.no/"],
+        "pages": [],
+        "status_code": 200,
+        "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "betakst_same_domain": {
+    "profile": {
+      "organisation_number": "999288448",
+      "name": "BÆRUM EIENDOMSTAKSERING AS",
+      "legal_form": "AS",
+      "website": "www.betakst.no",
+      "email": "betakst@gmail.com",
+      "postal_code": "1338",
+      "municipality": "BÆRUM",
+      "raw": {
+        "hjemmeside": "www.betakst.no",
+        "epostadresse": "betakst@gmail.com",
+        "mobil": "922 60 499",
+        "forretningsadresse.adresse": "c/o Henry Cohen Hamangskogen 71",
+        "forretningsadresse.postnummer": "1338",
+        "forretningsadresse.poststed": "SANDVIKA",
+        "forretningsadresse.kommune": "BÆRUM"
+      }
+    },
+    "page": {
+      "status": "available",
+      "value": {
+        "final_url": "https://www.betakst.no/",
+        "title": "Forside",
+        "description": "BÆRUM EIENDOMSTAKSERING AS",
+        "main_text_excerpt": "BÆRUM EIENDOMSTAKSERING AS Hamangskogen 71 1338 SANDVIKA",
+        "identity_text_excerpt": "BÆRUM EIENDOMSTAKSERING AS Hamangskogen 71 1338 SANDVIKA",
+        "redirect_chain": ["https://www.betakst.no/"],
+        "pages": [],
+        "status_code": 200,
+        "content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  },
+  "unrelated_redirect": {
+    "profile": {
+      "organisation_number": "914561302",
+      "name": "APPELX AS",
+      "legal_form": "AS",
+      "website": "www.appelx.no",
+      "email": "post@appelx.com",
+      "postal_code": "1712",
+      "municipality": "SARPSBORG",
+      "raw": {
+        "hjemmeside": "www.appelx.no",
+        "epostadresse": "post@appelx.com",
+        "forretningsadresse.adresse": "Bjørnstadveien 16",
+        "forretningsadresse.postnummer": "1712",
+        "forretningsadresse.poststed": "GRÅLUM",
+        "forretningsadresse.kommune": "SARPSBORG"
+      }
+    },
+    "page": {
+      "status": "available",
+      "value": {
+        "final_url": "https://unrelated.example/",
+        "title": "Unrelated Company AS",
+        "description": "Unrelated Company AS",
+        "main_text_excerpt": "Unrelated Company AS Org.nr 999 999 999 0000 Oslo",
+        "identity_text_excerpt": "Unrelated Company AS Org.nr 999 999 999",
+        "redirect_chain": ["https://www.appelx.no/", "https://unrelated.example/"],
+        "pages": [],
+        "status_code": 200,
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    }
+  },
+  "non_registry_redirect": {
+    "profile": {
+      "organisation_number": "955555555",
+      "name": "NORDIC WIDGET AS",
+      "legal_form": "AS",
+      "website": "",
+      "email": "contact@gmail.com",
+      "postal_code": "0150",
+      "municipality": "OSLO",
+      "raw": {}
+    },
+    "page": {
+      "status": "available",
+      "value": {
+        "final_url": "https://unrelated.example/",
+        "title": "NORDIC WIDGET AS",
+        "description": "NORDIC WIDGET AS",
+        "main_text_excerpt": "NORDIC WIDGET AS 0150 Oslo",
+        "identity_text_excerpt": "NORDIC WIDGET AS 0150 Oslo",
+        "redirect_chain": ["https://nordicwidget.no/", "https://unrelated.example/"],
+        "pages": [],
+        "status_code": 200,
+        "content_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    }
+  }
+}
