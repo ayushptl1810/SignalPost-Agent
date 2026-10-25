@@ -4,17 +4,24 @@
   "expected_count": 100,
   "scored_value_type_counts": {
     "dated_news": {
-      "available|string": 36
+      "available|string": 35,
+      "blocked|null": 3,
+      "not_available|null": 94
     },
-    "hiring_signal": {},
+    "hiring_signal": {
+      "not_available|null": 100
+    },
     "official_website": {
       "available|string": 10,
-      "blocked|object": 4,
-      "failed|object": 4,
-      "not_available|object": 82
+      "blocked|null": 3,
+      "failed|null": 3,
+      "not_available|null": 84
     },
     "social_profile": {
-      "available|string": 8
+      "available|string": 8,
+      "blocked|null": 3,
+      "failed|null": 3,
+      "not_available|null": 91
     }
   },
   "violations": [],

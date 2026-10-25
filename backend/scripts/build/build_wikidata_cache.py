@@ -11,7 +11,9 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from collections import defaultdict
@@ -24,7 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from norway_company_agent.discovery.external_candidates import WIKIDATA_ENDPOINT  # noqa: E402
 
-MAX_CACHE_BYTES = 1_000_000
+MAX_CACHE_BYTES = 4_000_000
 FIELDS = (
     "organisation_number",
     "p856_url",
@@ -39,16 +41,28 @@ FIELDS = (
 USER_AGENT = "SignalPost-Agent/1.0 (public company research; contact via Builderr)"
 
 
-def sparql_query() -> str:
-    return """SELECT ?orgnr ?item ?website ?facebook ?instagram ?twitter ?linkedin WHERE {
-  ?item wdt:P2333 ?orgnr .
-  ?item wdt:P856 ?website .
-  OPTIONAL { ?item wdt:P2013 ?facebook . }
-  OPTIONAL { ?item wdt:P2003 ?instagram . }
-  OPTIONAL { ?item wdt:P2002 ?twitter . }
-  OPTIONAL { ?item wdt:P4264 ?linkedin . }
-  FILTER(REGEX(STR(?orgnr), "^[0-9]{9}$"))
-}"""
+# One light query per property: a single query joining four OPTIONALs multiplies
+# rows (and hits the 60 s endpoint limit); merging in Python is fast and exact.
+PROPERTY_COLUMNS = (
+    ("P856", "p856_url"),
+    ("P2013", "p2013_url"),
+    ("P2003", "p2003_url"),
+    ("P2002", "p2002_url"),
+    ("P4264", "p4264_url"),
+)
+
+
+SOCIAL_URL = {
+    "P2013": "https://www.facebook.com/{}",
+    "P2003": "https://www.instagram.com/{}",
+    "P2002": "https://x.com/{}",
+    "P4264": "https://www.linkedin.com/company/{}",
+}
+HANDLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def sparql_query(prop: str = "P856") -> str:
+    return f"SELECT ?orgnr ?v WHERE {{ ?item wdt:P2333 ?orgnr . ?item wdt:{prop} ?v . }}"
 
 
 def _value(binding: dict[str, Any], key: str) -> str:
@@ -56,24 +70,29 @@ def _value(binding: dict[str, Any], key: str) -> str:
     return str(value.get("value") or "").strip() if isinstance(value, dict) else ""
 
 
-def _rows(body: bytes) -> list[dict[str, str]]:
-    payload = json.loads(body.decode("utf-8"))
-    bindings = (((payload.get("results") or {}).get("bindings")) if isinstance(payload, dict) else None) or []
+def _rows(bodies: dict[str, bytes]) -> list[dict[str, str]]:
     grouped: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     quotes: dict[str, str] = {}
-    for binding in bindings:
-        if not isinstance(binding, dict):
-            continue
-        org = "".join(char for char in _value(binding, "orgnr") if char.isdigit())
-        website = _value(binding, "website")
-        if len(org) != 9 or not website.startswith(("http://", "https://")):
-            continue
-        grouped[org]["p856_url"].add(website)
-        for source_key, output_key in (("facebook", "p2013_url"), ("instagram", "p2003_url"), ("twitter", "p2002_url"), ("linkedin", "p4264_url")):
-            value = _value(binding, source_key)
-            if value.startswith(("http://", "https://")):
-                grouped[org][output_key].add(value)
-        quotes.setdefault(org, json.dumps(binding, ensure_ascii=False, separators=(",", ":")))
+    for prop, column in PROPERTY_COLUMNS:
+        payload = json.loads(bodies[prop].decode("utf-8"))
+        bindings = (((payload.get("results") or {}).get("bindings")) if isinstance(payload, dict) else None) or []
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                continue
+            org = "".join(char for char in _value(binding, "orgnr") if char.isdigit())
+            value = _value(binding, "v")
+            if prop != "P856":
+                # Wikidata stores handles/ids for social properties, not URLs.
+                if not HANDLE_RE.fullmatch(value):
+                    continue
+                value = SOCIAL_URL[prop].format(value)
+            if len(org) != 9 or not value.startswith(("http://", "https://")):
+                continue
+            if prop != "P856" and org not in grouped:
+                continue  # a social URL without a Wikidata website is not a candidate
+            grouped[org][column].add(value)
+            if prop == "P856":
+                quotes.setdefault(org, f"wd:P2333 {org} wdt:P856 {value}")
     rows: list[dict[str, str]] = []
     retrieved_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     for org in sorted(grouped):
@@ -89,17 +108,19 @@ def _rows(body: bytes) -> list[dict[str, str]]:
 
 
 def build(*, output: str | Path, endpoint: str = WIKIDATA_ENDPOINT, timeout: float = 60.0) -> dict[str, Any]:
-    query = sparql_query()
-    request = urllib.request.Request(
-        endpoint,
-        data=urllib.parse.urlencode({"query": query, "format": "json"}).encode("utf-8"),
-        method="POST",
-        headers={"Accept": "application/sparql-results+json", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT},
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed public Wikidata endpoint
-        body = response.read()
-    response_hash = hashlib.sha256(body).hexdigest()
-    rows = _rows(body)
+    bodies: dict[str, bytes] = {}
+    for prop, _column in PROPERTY_COLUMNS:
+        request = urllib.request.Request(
+            endpoint,
+            data=urllib.parse.urlencode({"query": sparql_query(prop), "format": "json"}).encode("utf-8"),
+            method="POST",
+            headers={"Accept": "application/sparql-results+json", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed public Wikidata endpoint
+            bodies[prop] = response.read()
+        time.sleep(1.0)  # polite spacing between the five queries
+    response_hash = hashlib.sha256(b"".join(bodies[prop] for prop, _column in PROPERTY_COLUMNS)).hexdigest()
+    rows = _rows(bodies)
     destination = Path(output)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".tmp")

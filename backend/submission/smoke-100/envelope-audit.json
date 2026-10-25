@@ -1,65 +1,71 @@
 {
   "rows": 100,
   "availability_counts": {
-    "accounts_history": {
-      "available": 91,
-      "not_available": 9
-    },
-    "company_brief": {
+    "bankrupt": {
       "available": 100
     },
-    "company_profiles": {
-      "not_available": 89,
-      "failed": 4,
-      "available": 3,
-      "blocked": 4
-    },
-    "dated_news": {
-      "available": 36
-    },
-    "group_links": {
-      "not_available": 92,
-      "available": 8
-    },
-    "hiring": {
-      "not_available": 100
-    },
-    "latest_annual_accounts": {
+    "company_brief": {
       "available": 99,
       "ambiguous": 1
     },
-    "leadership": {
+    "dated_news": {
+      "not_available": 94,
+      "available": 35,
+      "blocked": 3
+    },
+    "financial_figure": {
+      "available": 1818,
+      "ambiguous": 19
+    },
+    "hiring_signal": {
+      "not_available": 100
+    },
+    "industry_code": {
       "available": 100
     },
-    "legal_identity": {
+    "latest_annual_accounts": {
+      "ambiguous": 1
+    },
+    "legal_form": {
+      "available": 100
+    },
+    "legal_name": {
+      "available": 100
+    },
+    "liquidating": {
       "available": 100
     },
     "official_website": {
       "available": 10,
-      "not_available": 82,
-      "failed": 4,
-      "blocked": 4
+      "not_available": 84,
+      "failed": 3,
+      "blocked": 3
     },
-    "public_activity": {
-      "not_available": 94,
-      "available": 2,
-      "blocked": 4
+    "public_brand_description": {
+      "available": 6
     },
-    "public_brand": {
-      "available": 10,
-      "not_available": 82,
-      "failed": 4,
-      "blocked": 4
+    "public_brand_title": {
+      "available": 10
     },
     "refresh_metadata": {
-      "available": 100
+      "not_available": 100
     },
-    "registered_workplaces": {
-      "available": 73,
-      "not_available": 27
+    "registered_employees": {
+      "not_available": 90,
+      "available": 10
+    },
+    "registered_workplace": {
+      "available": 77,
+      "not_available": 26
+    },
+    "role": {
+      "available": 391
     },
     "social_profile": {
-      "available": 8
+      "not_available": 91,
+      "failed": 3,
+      "available": 8,
+      "blocked": 3
     }
   },
   "available_claims_missing_required_evidence": [],
@@ -72,9 +78,9 @@
     "hiring_nav_titles": 0,
     "activity_markup_claim_spans": 0,
     "activity_crawl_date_items": 0,
-    "activity_old_items_informational": 6,
+    "activity_old_items_informational": 0,
     "brief_cta_prefixes": 0,
-    "total": 6,
+    "total": 0,
     "passed": true
   },
   "passed": true

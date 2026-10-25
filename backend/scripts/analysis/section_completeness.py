@@ -48,6 +48,10 @@ def completeness(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 actual = len(_facts("latest_annual_accounts", (claims.get("latest_annual_accounts") or {}).get("value"))) + len(_facts("accounts_history", (claims.get("accounts_history") or {}).get("value")))
             else:
                 actual = len(_facts(field, (claims.get(field) or {}).get("value")))
+            # The hybrid contract emits one claim per figure/role/workplace under singular names.
+            hybrid_field = {"accounts_all_years": "financial_figure", "leadership": "role", "registered_workplaces": "registered_workplace"}[field]
+            hybrid_count = sum(1 for item in row.get("claims") or [] if item.get("field") == hybrid_field and item.get("availability") in {"available", "ambiguous"})
+            actual = max(actual, hybrid_count)
             if actual < expected_count:
                 deficits.append({"organisation_number": row.get("organisation_number"), "field": field, "expected_from_registry": expected_count, "emitted": actual})
     summary = {}

@@ -65,6 +65,6 @@ To rebuild a viewer from a full envelope JSONL:
 
 ```bash
 uv run python scripts/demo/build_report.py \
-  --envelopes submission/smoke-100/envelopes.full.jsonl \
+  --envelopes submission/smoke-100/envelopes.jsonl \
   --output submission/smoke-100/viewer.html
 ```

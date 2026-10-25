@@ -92,7 +92,7 @@ class SiteReportTests(unittest.TestCase):
         # the five-area badge comes from the same coverage function.
         import json
 
-        smoke = Path(__file__).parents[1] / "submission" / "smoke-100" / "envelopes.full.jsonl"
+        smoke = Path(__file__).parent / "fixtures" / "smoke-100-rich" / "envelopes.full.jsonl"
         rows = [json.loads(line) for line in smoke.read_text(encoding="utf-8").splitlines() if line.strip()]
         report = build_report(rows)
         self.assertIn("const UNKNOWN_LABELS =", report)
