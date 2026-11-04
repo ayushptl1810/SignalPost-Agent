@@ -110,22 +110,18 @@ class G4Tests(unittest.TestCase):
         page["value"]["identity_assessment"] = identity or {"publishable": True, "score": 1.0, "group_or_brand": True}
         return candidate_profile, page
 
-    def test_registry_declared_brand_and_member_path_publish(self) -> None:
+    def test_registry_declared_brand_and_member_path_are_withheld(self) -> None:
         work_profile, work_page = self._declared_brand_page(legal_name="Work System Norge AS", domain="worksystem.no", title="Work System", text="Work System official company site")
         work = assess_g4_ownership(work_profile, work_page, candidate_source="registry_website")
-        self.assertTrue(work["publishable"])
-        self.assertEqual(work["rule"], "g4_registry_declared")
+        self.assertFalse(work["publishable"])
 
         kitchn_profile, kitchn_page = self._declared_brand_page(legal_name="Kitchn Norge AS", domain="kitchn.no", title="Kitchn", text="Kitchn official company site")
         kitchn = assess_g4_ownership(kitchn_profile, kitchn_page, candidate_source="registry_website")
-        self.assertTrue(kitchn["publishable"])
-        self.assertEqual(kitchn["rule"], "g4_registry_declared")
+        self.assertFalse(kitchn["publishable"])
 
         path_profile, path_page = self._declared_brand_page(legal_name="Husfliden Holmestrand AS", domain="norskflid.no", title="Husfliden Holmestrand", text="Husfliden Holmestrand norskflid.no/holmestrand", declared_url="https://norskflid.no/holmestrand")
         path = assess_g4_ownership(path_profile, path_page, candidate_source="registry_website")
-        self.assertTrue(path["publishable"])
-        self.assertEqual(path["rule"], "g4_registry_declared")
-        self.assertEqual(path["published_url"], "https://norskflid.no/holmestrand")
+        self.assertFalse(path["publishable"])
 
     def test_registry_declared_keeps_hard_vetoes_and_source_scope(self) -> None:
         parked_profile, parked_page = self._declared_brand_page(legal_name="Parked AS", domain="parked.no", title="Domain is for sale", text="This domain is for sale. Kjøp dette domenet.")

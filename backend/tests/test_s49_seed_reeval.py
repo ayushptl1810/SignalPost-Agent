@@ -109,7 +109,7 @@ def test_name_candidate_is_untouched_and_voso_style_seed_is_not_fetched() -> Non
     assert not any(item["source"] == "candidate_seed_file" and item["fetch_attempted"] for item in seeded["candidates"])
 
 
-def test_name_failure_allows_seed_second_look_with_one_secondary_page() -> None:
+def test_name_failure_allows_strong_seed_second_look_with_three_secondary_pages() -> None:
     record = _record(org="929872827", name="Najoda AS", seeds=["https://najoda.no/"])
     calls: list[tuple[str, int, float, float | None]] = []
 
@@ -131,9 +131,11 @@ def test_name_failure_allows_seed_second_look_with_one_secondary_page() -> None:
 
     assert _published_url(result) == "https://najoda.no/"
     assert [secondary_pages for _url, secondary_pages, _timeout, _total in calls[:-1]] == [0, 0, 0, 0]
-    assert calls[-1][1] == 1
+    assert calls[-1][1] == 3
     assert calls[-1][2] == 10.0
     assert calls[-1][3] == 9.0
+    najoda_calls = [item for item in calls if "najoda.no" in item[0]]
+    assert [item[1] for item in najoda_calls] == [0, 3]
     seed_result = next(item for item in result["candidates"] if item["source"] == "candidate_seed_file")
     assert seed_result["fetch_mode"] == "seed"
     assert result["metrics"]["seed_re_evaluations"] == 1
@@ -154,7 +156,7 @@ def test_seed_re_evaluation_is_not_starved_by_ordinary_seed_budget() -> None:
 
     result = process_record(record, gate="g3", resolved_domains=_resolved(record), fetcher=fetcher)
 
-    reeval = next(item for item in calls if "najoda.no" in item[0] and item[1] == 1)
+    reeval = next(item for item in calls if "najoda.no" in item[0] and item[1] == 3)
     ordinary = next(item for item in calls if "other-seed.no" in item[0])
     assert reeval[2:] == (10.0, 9.0)
     assert ordinary[2] == 10.0

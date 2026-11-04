@@ -45,15 +45,19 @@ def candidate_domains(
     nav_index: dict[str, dict[str, Any]] | None = None,
     subunit_domains: dict[str, list[str]] | None = None,
     include_name_variants: bool = False,
+    allowed_sources: Iterable[str] | None = None,
 ) -> list[dict[str, str]]:
     """Return registry/NAV/name candidates in strongest-first order."""
     found: list[dict[str, str]] = []
     seen: set[str] = set()
     seed_candidates_added = 0
     deferred_seed_candidates: list[tuple[Any, dict[str, Any]]] = []
+    allowed_source_set = {str(source) for source in allowed_sources} if allowed_sources is not None else None
 
     def add(value: Any, source: str, related_only: bool = False, metadata: dict[str, Any] | None = None) -> None:
         nonlocal seed_candidates_added
+        if allowed_source_set is not None and source not in allowed_source_set:
+            return
         if source == "candidate_seed_file" and seed_candidates_added >= SEED_CANDIDATE_LIMIT:
             return
         normalized = normalize_homepage(str(value or ""))
@@ -228,10 +232,11 @@ def pre_resolve_domains(
     subunit_domains: dict[str, list[str]] | None = None,
     workers: int = 256,
     include_name_variants: bool = False,
+    allowed_sources: Iterable[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     domains: set[str] = set()
     for record in records:
-        for candidate in candidate_domains(record, nav_index=nav_index, subunit_domains=subunit_domains, include_name_variants=include_name_variants):
+        for candidate in candidate_domains(record, nav_index=nav_index, subunit_domains=subunit_domains, include_name_variants=include_name_variants, allowed_sources=allowed_sources):
             domain = candidate.get("domain")
             if not domain:
                 continue
@@ -351,6 +356,7 @@ REGISTRY_TIER_TOTAL = 25.0
 SEED_CANDIDATE_TIMEOUT = 10.0
 SEED_CANDIDATE_TOTAL = 9.0
 SEED_CANDIDATE_LIMIT = 2
+STRONG_SEED_SOURCE_TAGS = frozenset({"crawl_orgnr", "commoncrawl"})
 # A same-domain seed re-evaluation is a second look at a domain that already
 # paid for the name-derived homepage attempt. It gets the name tier's complete
 # per-candidate clock and is not charged against the ordinary deferred-seed
@@ -370,6 +376,12 @@ def _candidate_fetch_key(candidate: dict[str, Any]) -> tuple[str, str]:
 
 def _is_seed_reevaluation(candidate: dict[str, Any], seed_reevaluation_domains: set[str]) -> bool:
     return _is_seed_candidate(candidate) and str(candidate.get("domain") or "") in seed_reevaluation_domains
+
+
+def _seed_secondary_page_limit(candidate: dict[str, Any]) -> int:
+    """Give only org-number-backed seeds the deeper identity crawl."""
+    tags = {str(tag) for tag in candidate.get("seed_sources") or []}
+    return 3 if tags & STRONG_SEED_SOURCE_TAGS else 0
 
 
 def _compact_candidate_diagnostic(value: Any, *, key: str | None = None) -> Any:
@@ -462,6 +474,7 @@ def process_record(
     allow_name_postcode: bool = True,
     allow_registry_floor: bool = True,
     include_name_variants: bool = False,
+    allowed_sources: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     if gate not in {"g3", "g4"}:
         raise ValueError("gate must be g3 or g4")
@@ -471,6 +484,7 @@ def process_record(
         nav_index=nav_index,
         subunit_domains=subunit_domains,
         include_name_variants=include_name_variants,
+        allowed_sources=allowed_sources,
     )
     for item in candidates:
         resolution = _candidate_resolution_info(item, resolved_domains)
@@ -674,7 +688,7 @@ def process_record(
                     url,
                     timeout=tier_timeout,
                     request_policy=request_policy,
-                    max_secondary_pages=1 if seed_reevaluation else 0 if tier_name_derived and not is_seed else 1,
+                    max_secondary_pages=_seed_secondary_page_limit(candidate) if is_seed else 0 if tier_name_derived else 1,
                     max_total_seconds=(
                         SEED_REEVALUATION_TOTAL
                         if seed_reevaluation
@@ -899,13 +913,13 @@ def process_record(
     return {"cache_schema": CACHE_SCHEMA_VERSION, "organisation_number": org, "name": record.get("name"), "municipality": record.get("municipality"), "employees": record.get("employees"), "stratum": record_stratum, "built_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "candidate_domains": candidates, "candidates": candidate_results, "website": {"evidence": website_record, "identity_gate": gate_record, "first_party_gate": first_party} if website_record else {}, "website_g4": {"evidence": website_g4_record, "identity_gate": (website_g4_record or {}).get("value", {}).get("identity_assessment"), "first_party_gate": g4_gate_record} if website_g4_record else {}, "claims": claims, "states": {"official_website": website_state, "official_website_g4": website_g4_state, "social_profiles": social_state, "contact": contact_state, "nav_jobs": nav_state}, "nav_jobs": nav or {}, "source_retrieval_times": source_times, "metrics": {"requests": requests, "bytes": bytes_received, "elapsed_ms": int((time.monotonic() - started) * 1000), "name_derived_homepage_only": name_derived_homepage_only, "enrichment_attempted": enrichment_attempted, "enrichment_failed": enrichment_failed, "failed_to_not_available_by_reason": dict(failed_to_not_available_by_reason), "requests_by_source": dict(source_request_totals), "candidate_counts_by_source": dict(source_candidate_counts), "generated_candidate_counts_by_source": dict(source_generated_counts), "mean_requests_per_candidate_by_source": mean_requests, "site_fetch_attempts": site_fetch_attempts, "seed_sub_budget_seconds": SEED_CANDIDATE_TOTAL, "seed_candidates_skipped": seed_candidates_skipped, "seed_budget_exhausted": seed_budget_exhausted, "seeds_consulted": seeds_consulted, "seeds_skipped_other_source_won": seeds_skipped_other_source_won, "seeds_published": seeds_published, "seed_re_evaluations": seed_re_evaluations, "seed_re_evaluation_published": seed_re_evaluation_published, "seed_fetch_errors": seed_fetch_errors, "seed_fetch_timeouts": seed_fetch_timeouts}, "source_yield": dict(source_yield), "source_yield_detail": {source: dict(counts) for source, counts in source_yield_detail.items()}}
 
 
-def discover_profile(profile: dict[str, Any], *, gate: str = "g4", timeout: float = 12.0, request_policy: HostRequestPolicy | None = None, nav_index: dict[str, dict[str, Any]] | None = None, resolved_domains: dict[str, Any] | None = None, max_seconds: float | None = None, resolution_overrides: dict[str, Any] | None = None, allow_name_postcode: bool = True, allow_registry_floor: bool = True, include_name_variants: bool = False) -> dict[str, Any]:
+def discover_profile(profile: dict[str, Any], *, gate: str = "g4", timeout: float = 12.0, request_policy: HostRequestPolicy | None = None, nav_index: dict[str, dict[str, Any]] | None = None, resolved_domains: dict[str, Any] | None = None, max_seconds: float | None = None, resolution_overrides: dict[str, Any] | None = None, allow_name_postcode: bool = True, allow_registry_floor: bool = True, include_name_variants: bool = False, allowed_sources: Iterable[str] | None = None) -> dict[str, Any]:
     """Discover a profile using the same engine as the cache builder."""
     if resolved_domains is None:
         # Keep DNS resolution ahead of HTTP in the official path too.  The
         # cache builder supplies a whole-batch map; a live batch worker resolves
         # its own bounded candidate set in the process that owns the fetch.
-        resolved_domains = pre_resolve_domains([profile], nav_index=nav_index, workers=16, include_name_variants=include_name_variants)
+        resolved_domains = pre_resolve_domains([profile], nav_index=nav_index, workers=16, include_name_variants=include_name_variants, allowed_sources=allowed_sources)
     if resolution_overrides:
         resolved_domains = {**resolved_domains, **resolution_overrides}
-    return process_record(profile, nav_index=nav_index, request_policy=request_policy, timeout=timeout, gate=gate, resolved_domains=resolved_domains, max_seconds=max_seconds, allow_name_postcode=allow_name_postcode, allow_registry_floor=allow_registry_floor, include_name_variants=include_name_variants)
+    return process_record(profile, nav_index=nav_index, request_policy=request_policy, timeout=timeout, gate=gate, resolved_domains=resolved_domains, max_seconds=max_seconds, allow_name_postcode=allow_name_postcode, allow_registry_floor=allow_registry_floor, include_name_variants=include_name_variants, allowed_sources=allowed_sources)

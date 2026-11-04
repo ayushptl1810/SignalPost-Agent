@@ -48,14 +48,17 @@ from scripts.demo.build_report import build_report_path  # noqa: E402
 PHASE_NAMES = ("discovery", "activity", "hiring", "brief", "dns", "fetch", "parse")
 DEFAULT_RUN_BUDGET_SECONDS = 1500.0
 _SIGNAL_RECEIVED = False
-SECOND_CHANCE_FAILURE_KINDS = frozenset({"timeout", "connect", "resolution"})
-SECOND_CHANCE_STRONG_SOURCES = frozenset({
+TRANSIENT_RETRY_FAILURE_KINDS = frozenset({"timeout", "connect", "http_5xx"})
+TRANSIENT_RETRY_SOURCES = frozenset({
     "registry_website",
     "registry_email_domain",
-    "nav_employer_homepage",
-    "subunit_website_or_email_domain",
+    "candidate_seed_file",
+    "wikidata_p856_cache",
 })
-SECOND_CHANCE_NAME_LIMIT = 3
+TRANSIENT_RETRY_DELAY_SECONDS = 0.25
+SECOND_CHANCE_FAILURE_KINDS = TRANSIENT_RETRY_FAILURE_KINDS
+SECOND_CHANCE_STRONG_SOURCES = TRANSIENT_RETRY_SOURCES
+SECOND_CHANCE_RETRY_REASONS = ("registry_declared", "seed", "wikidata_cache")
 SEED_RUN_COUNTER_KEYS = (
     "seeds_consulted",
     "seeds_skipped_other_source_won",
@@ -95,6 +98,12 @@ def resolve_run_budget(flag_value: float | None, env_value: str | None) -> tuple
     else:
         value, source = DEFAULT_RUN_BUDGET_SECONDS, "default"
     return (value if value > 0 else None), source
+
+
+def resolve_transient_retry_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Keep the bounded second-pass retry on unless explicitly disabled."""
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_RETRY_TRANSIENT", "1")).strip() != "0"
 
 
 def resolve_name_postcode_enabled(no_flag: bool, env: Mapping[str, str] | None = None) -> bool:
@@ -273,6 +282,7 @@ def _run_second_chance_with_cap(
 
 
 def _failed_name_candidates(item: dict) -> list[dict]:
+    """Retain the old diagnostic helper; name guesses are never retry-selected."""
     candidates: list[dict] = []
     for candidate in (item.get("discovery") or {}).get("candidates") or []:
         if not isinstance(candidate, dict) or candidate.get("state") not in {"failed", "not_available"}:
@@ -280,76 +290,83 @@ def _failed_name_candidates(item: dict) -> list[dict]:
         if not _is_name_derived_source(candidate.get("source")):
             continue
         candidates.append(candidate)
-        if len(candidates) >= SECOND_CHANCE_NAME_LIMIT:
-            break
     return candidates
 
 
+def _transient_retry_failure_kind(candidate: dict) -> str | None:
+    """Classify only the transient failures eligible for the second pass."""
+    if candidate.get("failure_class") == "permanent":
+        return None
+    try:
+        status_code = int(candidate.get("status_code") or 0)
+    except (TypeError, ValueError):
+        status_code = 0
+    if 500 <= status_code <= 599:
+        return "http_5xx"
+    kind = str(candidate.get("failure_kind") or "")
+    return kind if kind in TRANSIENT_RETRY_FAILURE_KINDS else None
+
+
+def _transient_retry_source_reason(candidate: dict) -> str | None:
+    source = str(candidate.get("source") or "")
+    if source in {"registry_website", "registry_email_domain"}:
+        return "registry_declared"
+    if source == "candidate_seed_file":
+        return "seed"
+    if source == "wikidata_p856_cache":
+        return "wikidata_cache"
+    return None
+
+
+def _transient_retry_candidate(candidate: dict) -> bool:
+    """Return true for one allowed, failed candidate and never for a name guess."""
+    if not isinstance(candidate, dict) or candidate.get("state") not in {"failed", "not_available"}:
+        return False
+    if candidate.get("block_reason") or candidate.get("website_status") == "blocked":
+        return False
+    if _transient_retry_source_reason(candidate) is None:
+        return False
+    return _transient_retry_failure_kind(candidate) is not None
+
+
 def _second_chance_retry_candidates(item: dict, refreshed_name_hosts: dict[str, dict] | None = None) -> list[dict]:
-    """Return candidates in strong, timeout/connect, then re-resolved order."""
-    refreshed_name_hosts = refreshed_name_hosts or {}
-    strong: list[dict] = []
-    name_timeout_reresolved: list[dict] = []
-    timeout_or_connect: list[dict] = []
-    re_resolved: list[dict] = []
+    """Return only registry, seed, or Wikidata-cache transient failures."""
     discovery = item.get("discovery") or {}
+    eligible: list[tuple[int, dict]] = []
     for candidate in discovery.get("candidates") or []:
-        if not isinstance(candidate, dict) or candidate.get("state") not in {"failed", "not_available"}:
-            continue
-        source = str(candidate.get("source") or "")
-        name_derived = _is_name_derived_source(source)
-        if name_derived and candidate.get("failure_kind") == "timeout" and candidate.get("homepage_timed_out") and (refreshed_name_hosts.get(_candidate_host(candidate)) or {}).get("resolved"):
-            name_timeout_reresolved.append(candidate)
-        elif source in SECOND_CHANCE_STRONG_SOURCES:
-            strong.append(candidate)
-        elif candidate.get("failure_kind") in {"timeout", "connect"}:
-            timeout_or_connect.append(candidate)
-        elif name_derived and (refreshed_name_hosts.get(_candidate_host(candidate)) or {}).get("resolved"):
-            re_resolved.append(candidate)
+        if _transient_retry_candidate(candidate):
+            reason = _transient_retry_source_reason(candidate)
+            priority = SECOND_CHANCE_RETRY_REASONS.index(reason) if reason in SECOND_CHANCE_RETRY_REASONS else len(SECOND_CHANCE_RETRY_REASONS)
+            eligible.append((priority, candidate))
     selected: list[dict] = []
-    name_count = 0
     seen: set[tuple[str, str]] = set()
-    for candidate in [*strong, *name_timeout_reresolved, *timeout_or_connect, *re_resolved]:
+    for _priority, candidate in sorted(eligible, key=lambda item: item[0]):
         host = _candidate_host(candidate)
         marker = (str(candidate.get("source") or ""), host or str(id(candidate)))
         if marker in seen:
             continue
-        if _is_name_derived_source(candidate.get("source")):
-            if name_count >= SECOND_CHANCE_NAME_LIMIT:
-                continue
-            name_count += 1
         seen.add(marker)
         selected.append(candidate)
     return selected
 
 
 def _second_chance_retry_orgs(state: dict[str, dict], refreshed_name_hosts: dict[str, dict[str, dict]] | None = None) -> list[str]:
-    """Select unpublished profiles by failure kind, retaining strong sources."""
-    buckets = {"strong_source": [], "name_timeout_reresolved": [], "timeout_connect": [], "reresolved_host": []}
+    """Select each unpublished org at most once by allowed source class."""
+    buckets = {reason: [] for reason in SECOND_CHANCE_RETRY_REASONS}
     for org, item in state.items():
         discovery = item.get("discovery") or {}
         website = (item.get("evidence") or {}).get("website") or {}
         if discovery.get("state") == "available" or website.get("status") == "available":
             continue
-        refreshed = (refreshed_name_hosts or {}).get(org) or {}
-        candidates = _second_chance_retry_candidates(item, refreshed)
+        candidates = _second_chance_retry_candidates(item, refreshed_name_hosts)
         if not candidates:
             continue
-        if any(str(candidate.get("source") or "") in SECOND_CHANCE_STRONG_SOURCES for candidate in candidates):
-            buckets["strong_source"].append(org)
-        elif any(
-            _is_name_derived_source(candidate.get("source"))
-            and candidate.get("failure_kind") == "timeout"
-            and candidate.get("homepage_timed_out")
-            and ((refreshed.get(_candidate_host(candidate)) or {}).get("resolved"))
-            for candidate in candidates
-        ):
-            buckets["name_timeout_reresolved"].append(org)
-        elif any(candidate.get("failure_kind") in {"timeout", "connect"} for candidate in candidates):
-            buckets["timeout_connect"].append(org)
-        else:
-            buckets["reresolved_host"].append(org)
-    return [org for reason in ("strong_source", "name_timeout_reresolved", "timeout_connect", "reresolved_host") for org in buckets[reason]]
+        reasons = {_transient_retry_source_reason(candidate) for candidate in candidates}
+        for reason in SECOND_CHANCE_RETRY_REASONS:
+            if reason in reasons:
+                buckets[reason].append(org)
+                break
+    return [org for reason in SECOND_CHANCE_RETRY_REASONS for org in buckets[reason]]
 
 
 def _second_chance_selection_reason_counts(
@@ -357,15 +374,13 @@ def _second_chance_selection_reason_counts(
     retry_orgs: list[str],
     refreshed_name_hosts: dict[str, dict[str, dict]] | None = None,
 ) -> dict[str, int]:
-    counts = {reason: 0 for reason in ("strong_source", "timeout_connect", "reresolved_host")}
+    counts = {reason: 0 for reason in SECOND_CHANCE_RETRY_REASONS}
     for org in retry_orgs:
         candidates = _second_chance_retry_candidates(state[org], (refreshed_name_hosts or {}).get(org) or {})
-        if any(str(candidate.get("source") or "") in SECOND_CHANCE_STRONG_SOURCES for candidate in candidates):
-            counts["strong_source"] += 1
-        elif any(candidate.get("failure_kind") in {"timeout", "connect"} for candidate in candidates):
-            counts["timeout_connect"] += 1
-        elif candidates:
-            counts["reresolved_host"] += 1
+        reasons = {_transient_retry_source_reason(candidate) for candidate in candidates}
+        for reason in SECOND_CHANCE_RETRY_REASONS:
+            if reason in reasons:
+                counts[reason] += 1
     return counts
 
 
@@ -449,10 +464,10 @@ def _second_chance_failure_kind_counts(
     retry_orgs: list[str],
     refreshed_name_hosts: dict[str, dict[str, dict]] | None = None,
 ) -> dict[str, int]:
-    counts = {kind: 0 for kind in sorted(SECOND_CHANCE_FAILURE_KINDS)}
+    counts = {kind: 0 for kind in sorted(TRANSIENT_RETRY_FAILURE_KINDS)}
     for org in retry_orgs:
         for candidate in _second_chance_retry_candidates(state[org], (refreshed_name_hosts or {}).get(org) or {}):
-            kind = candidate.get("failure_kind")
+            kind = _transient_retry_failure_kind(candidate)
             if kind in counts:
                 counts[kind] += 1
     return counts
@@ -1258,6 +1273,7 @@ def _run_discovery_bounded(
     allow_name_postcode: bool = True,
     allow_registry_floor: bool = True,
     include_name_variants: bool = False,
+    allowed_sources: frozenset[str] | None = None,
 ) -> tuple[dict, dict]:
     """Contain one company without making a slow host hold up the batch."""
     # The batch profile moves the registry row into evidence; discovery needs the registry
@@ -1283,9 +1299,10 @@ def _run_discovery_bounded(
             allow_name_postcode=allow_name_postcode,
             allow_registry_floor=allow_registry_floor,
             include_name_variants=include_name_variants,
+            allowed_sources=allowed_sources,
         )
     else:
-        future = worker_pool.submit(_discover_process, profile, gate, min(REGISTRY_TIER_TIMEOUT, budget), nav_index, budget, resolution_overrides, allow_name_postcode, allow_registry_floor, include_name_variants)
+        future = worker_pool.submit(_discover_process, profile, gate, min(REGISTRY_TIER_TIMEOUT, budget), nav_index, budget, resolution_overrides, allow_name_postcode, allow_registry_floor, include_name_variants, allowed_sources)
     try:
         # The worker enforces its own budget once it starts; the parent only guards against a hung
         # worker, with a grace period for queueing and process start-up.
@@ -1301,7 +1318,7 @@ def _run_discovery_bounded(
         if executor is not None:
             try:
                 retry_budget = min(max(0.25, budget), 3.0)
-                retry = discover_profile(profile, gate=gate, timeout=min(REGISTRY_TIER_TIMEOUT, retry_budget), request_policy=request_policy, nav_index=nav_index, max_seconds=retry_budget, resolution_overrides=resolution_overrides, allow_name_postcode=allow_name_postcode, allow_registry_floor=allow_registry_floor, include_name_variants=include_name_variants)
+                retry = discover_profile(profile, gate=gate, timeout=min(REGISTRY_TIER_TIMEOUT, retry_budget), request_policy=request_policy, nav_index=nav_index, max_seconds=retry_budget, resolution_overrides=resolution_overrides, allow_name_postcode=allow_name_postcode, allow_registry_floor=allow_registry_floor, include_name_variants=include_name_variants, allowed_sources=allowed_sources)
                 return retry, {"timed_out": False, "retried_in_parent": True, "elapsed_seconds": round(time.monotonic() - started, 3)}
             except Exception as retry_exc:  # noqa: BLE001 - convert a dead worker to website failure
                 exc = retry_exc
@@ -1315,10 +1332,10 @@ def _run_discovery_bounded(
             worker_pool.shutdown(wait=False, cancel_futures=True)
 
 
-def _discover_process(profile: dict, gate: str, timeout: float, nav_index: dict[str, dict], max_seconds: float | None = None, resolution_overrides: dict[str, dict] | None = None, allow_name_postcode: bool = True, allow_registry_floor: bool = True, include_name_variants: bool = False) -> dict:
+def _discover_process(profile: dict, gate: str, timeout: float, nav_index: dict[str, dict], max_seconds: float | None = None, resolution_overrides: dict[str, dict] | None = None, allow_name_postcode: bool = True, allow_registry_floor: bool = True, include_name_variants: bool = False, allowed_sources: frozenset[str] | None = None) -> dict:
     """Process-pool entry point; each process gets its own bounded host policy."""
     policy = HostRequestPolicy(min_interval=1.0, max_inflight=2)
-    return discover_profile(profile, gate=gate, timeout=timeout, request_policy=policy, nav_index=nav_index, max_seconds=max_seconds, resolution_overrides=resolution_overrides, allow_name_postcode=allow_name_postcode, allow_registry_floor=allow_registry_floor, include_name_variants=include_name_variants)
+    return discover_profile(profile, gate=gate, timeout=timeout, request_policy=policy, nav_index=nav_index, max_seconds=max_seconds, resolution_overrides=resolution_overrides, allow_name_postcode=allow_name_postcode, allow_registry_floor=allow_registry_floor, include_name_variants=include_name_variants, allowed_sources=allowed_sources)
 
 
 def _apply_discovery(profile: dict, discovery: dict, *, gate: str) -> dict:
@@ -2287,14 +2304,18 @@ def main() -> None:
             signal.signal(signum, previous_handler)
     first_phase_wall_seconds = max(0.0, time.monotonic() - run_started_clock)
 
-    # Second chance: any unpublished candidate with a transient failure is retried once,
-    # slowly and with little concurrency, instead of being lost for the whole run.
+    # Second chance: one bounded retry for allowed transient candidates after the
+    # main pass. Name-derived guesses are deliberately excluded.
+    transient_retry_enabled = resolve_transient_retry_enabled()
     second_chance = {
+        "enabled": transient_retry_enabled,
+        "delay_seconds": TRANSIENT_RETRY_DELAY_SECONDS,
         "attempted": 0,
+        "transient_retries": 0,
         "recovered": 0,
         "recovered_published": 0,
-        "failure_kind_counts": {kind: 0 for kind in sorted(SECOND_CHANCE_FAILURE_KINDS)},
-        "selected_by_reason": {reason: 0 for reason in ("strong_source", "timeout_connect", "reresolved_host")},
+        "failure_kind_counts": {kind: 0 for kind in sorted(TRANSIENT_RETRY_FAILURE_KINDS)},
+        "selected_by_reason": {reason: 0 for reason in SECOND_CHANCE_RETRY_REASONS},
         "cap_hit": False,
         "skipped": 0,
         "elapsed_seconds": 0.0,
@@ -2302,26 +2323,12 @@ def main() -> None:
     second_chance_started = time.monotonic()
     second_chance_cap_seconds = max(float(args.second_chance_cap_seconds), 0.10 * first_phase_wall_seconds)
     second_chance_phase_deadline = second_chance_started + second_chance_cap_seconds
-    if not stop_requested and abort_state["exception"] is None and args.discovery != "off" and not site_egress_breaker.tripped and not (discovery_deadline is not None and time.monotonic() >= discovery_deadline):
+    if transient_retry_enabled and not stop_requested and abort_state["exception"] is None and args.discovery != "off" and not site_egress_breaker.tripped and not (discovery_deadline is not None and time.monotonic() >= discovery_deadline):
         unpublished_orgs = _second_chance_unpublished_orgs(state)
-        reresolve_deadline = second_chance_phase_deadline
-        if discovery_deadline is not None:
-            reresolve_deadline = min(reresolve_deadline, discovery_deadline)
-        try:
-            refreshed_name_hosts = _reresolve_second_chance_name_hosts(
-                state,
-                unpublished_orgs,
-                workers=8,
-                timeout=1.0,
-                deadline=reresolve_deadline,
-            )
-        except RunInterrupted:
-            stop_requested = True
-            refreshed_name_hosts = {}
-        except Exception as exc:  # noqa: BLE001 - preserve completed profiles for finalization
-            abort_state["exception"] = abort_state["exception"] or type(exc).__name__
-            abort_state["at"] = abort_state["at"] or utc_now()
-            refreshed_name_hosts = {}
+        # The previous implementation re-resolved name-derived hosts here. That
+        # spent time and retried guesses; only the main-pass failure record now
+        # selects registry, seed, and Wikidata-cache candidates.
+        refreshed_name_hosts: dict[str, dict[str, dict]] = {}
         if time.monotonic() >= second_chance_phase_deadline:
             second_chance["cap_hit"] = True
         if stop_requested or abort_state["exception"]:
@@ -2340,8 +2347,17 @@ def main() -> None:
 
             def _retry(org: str) -> tuple[str, dict, dict]:
                 item = state[org]
-                overrides = _second_chance_resolution_overrides(item, refreshed_name_hosts.get(org) or {})
-                discovery, metric = _run_discovery_bounded(item, gate=args.discovery, timeout=25.0, run_deadline=discovery_deadline, request_policy=retry_policy, nav_index=nav_index, executor=None, resolution_overrides=overrides, allow_name_postcode=args.allow_name_postcode, allow_registry_floor=args.allow_registry_floor, include_name_variants=args.include_name_variants)
+                remaining = second_chance_phase_deadline - time.monotonic()
+                if discovery_deadline is not None:
+                    remaining = min(remaining, discovery_deadline - time.monotonic())
+                if remaining <= TRANSIENT_RETRY_DELAY_SECONDS:
+                    return org, {}, {"transient_retry_skipped": "deadline", "elapsed_seconds": 0.0}
+                time.sleep(TRANSIENT_RETRY_DELAY_SECONDS)
+                if time.monotonic() >= second_chance_phase_deadline or (discovery_deadline is not None and time.monotonic() >= discovery_deadline):
+                    return org, {}, {"transient_retry_skipped": "deadline", "elapsed_seconds": 0.0}
+                overrides: dict[str, dict] = {}
+                discovery, metric = _run_discovery_bounded(item, gate=args.discovery, timeout=25.0, run_deadline=discovery_deadline, request_policy=retry_policy, nav_index=nav_index, executor=None, resolution_overrides=overrides, allow_name_postcode=args.allow_name_postcode, allow_registry_floor=args.allow_registry_floor, include_name_variants=args.include_name_variants, allowed_sources=TRANSIENT_RETRY_SOURCES)
+                metric["transient_retry"] = 1
                 return org, discovery, metric
 
             try:
@@ -2364,6 +2380,9 @@ def main() -> None:
             second_chance["skipped"] = retry_report["skipped"]
             second_chance["cap_hit"] = retry_report["cap_hit"]
             for org, discovery, metric in results:
+                if metric.get("transient_retry_skipped") or metric.get("error"):
+                    continue
+                second_chance["transient_retries"] += int(metric.get("transient_retry") or 0)
                 discovery_seconds.append(float(metric.get("elapsed_seconds") or 0.0))
                 site_egress_breaker.observe_many(discovery_attempts(discovery))
                 if not apply_discovery_result(state[org], discovery):
@@ -2613,6 +2632,7 @@ def main() -> None:
     operations["p50_ms"] = latencies[len(latencies) // 2] if latencies else None
     operations["p95_ms"] = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else None
     operations["website_failure_counts"] = dict(failure_counts)
+    operations["transient_retries"] = int(second_chance.get("transient_retries") or 0)
     operations["failed_to_not_available_by_reason"] = dict(discovery_fetch_metrics["failed_to_not_available_by_reason"])
     operations["website_failure_rate"] = round(sum(failure_counts.values()) / effective_expected_count, 4) if effective_expected_count else 0.0
     operations["cpu_count"] = max(1, os.cpu_count() or 1)
@@ -2674,6 +2694,15 @@ def main() -> None:
             "seed_candidate_total_seconds": SEED_CANDIDATE_TOTAL,
             "seed_reevaluation_timeout_seconds": SEED_REEVALUATION_TIMEOUT,
             "seed_reevaluation_total_seconds": SEED_REEVALUATION_TOTAL,
+            "strong_seed_secondary_pages": 3,
+            "weak_seed_secondary_pages": 0,
+            "transient_retry_delay_seconds": TRANSIENT_RETRY_DELAY_SECONDS,
+        },
+        "transient_retry": {
+            "enabled": bool(second_chance.get("enabled")),
+            "attempted": int(second_chance.get("attempted") or 0),
+            "retries": int(second_chance.get("transient_retries") or 0),
+            "failure_kind_counts": dict(second_chance.get("failure_kind_counts") or {}),
         },
         "g4_name_postcode": {
             "enabled": bool(args.allow_name_postcode),

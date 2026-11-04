@@ -63,13 +63,14 @@ Useful flags and environment overrides:
 | --- | --- | --- |
 | Brønnøysundregistrene / NAV | Registry identity, registered sites, subunits and verified jobs | Official or declared local snapshots; see the run report for hashes and freshness |
 | Wikidata P2333/P856 cache | Exact organisation-number candidate nomination | Optional declared CC0 cache; live identity proof is still required |
-| `data/website-candidate-seeds.json.gz` | Kilde-derived website candidate nomination only | Default-on S47 fill-only artifact; derived database under ODbL with upstream/source terms in [`data/website-candidate-seeds.LICENSE.md`](data/website-candidate-seeds.LICENSE.md) |
+| `data/website-candidate-seeds.json.gz` | Kilde-derived website candidate nomination only | Default-on S49 fill-only artifact with deferred same-domain re-evaluation; derived database under ODbL with upstream/source terms in [`data/website-candidate-seeds.LICENSE.md`](data/website-candidate-seeds.LICENSE.md) |
 | Company-controlled live pages | Published website, social, hiring and own-site activity evidence | Re-fetched under SSRF/robots/identity/domain-uniqueness gates with dated URL, hash and quote |
 
-The S47 artifact is not evidence and does not bypass any gate. Seeds are
+The S47/S49 artifact is not evidence and does not bypass any gate. Seeds are
 consulted only to fill a gap after every other website candidate fails to
-publish. Rebuild it with `scripts/build/convert_kilde_seeds.py`; do not commit
-`data/seeds-src/`.
+publish; a seed sharing a name-derived domain is a separate second look and
+cannot replace the original candidate. Rebuild it with
+`scripts/build/convert_kilde_seeds.py`; do not commit `data/seeds-src/`.
 
 The default command is keyless and costs `$0`. Every published fact carries a
 source URL, retrieval time, content hash, and a checkable verbatim quote when

@@ -98,13 +98,13 @@ def test_seed_duplicate_of_name_domain_gets_seed_depth_and_publishes_contact_pro
         secondary_pages = int(kwargs.get("max_secondary_pages") or 0)
         calls.append((url, secondary_pages))
         if "najoda.no" in url:
-            return _site(url, org=ORG, contact_details=False) if secondary_pages == 1 else {
+            return _site(url, org=ORG, contact_details=False) if secondary_pages >= 3 else {
                 "status": "available",
                 "source_url": url,
                 "retrieved_at": "2026-11-04T00:00:00Z",
                 "content_sha256": "c" * 64,
                 "value": {"final_url": url, "title": "Najoda AS", "main_text_excerpt": "Najoda AS", "identity_text_excerpt": "Najoda AS", "pages": []},
-            }, {"requests": 2 if secondary_pages == 1 else 1, "bytes": 100}
+            }, {"requests": 2 if secondary_pages >= 3 else 1, "bytes": 100}
         return {"status": "failed", "source_url": url}, {"requests": 1, "bytes": 0, "failure_kind": "connect"}
 
     candidates = candidate_domains(record)
@@ -123,7 +123,7 @@ def test_seed_duplicate_of_name_domain_gets_seed_depth_and_publishes_contact_pro
     assert evidence["content_sha256"] == "c" * 64
     assert evidence["quote"]["exact"].startswith("Najoda AS tilbyr")
     assert result["metrics"]["seeds_published"] == 1
-    assert ("https://najoda.no/", 1) in calls
+    assert ("https://najoda.no/", 3) in calls
 
 def test_najoda_single_page_budget_prefers_contact_over_about() -> None:
     homepage = b"<html><head><title>Najoda AS</title></head><body><a href='/om-oss'>Om oss</a><a href='/kontakt'>Kontakt</a></body></html>"

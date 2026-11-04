@@ -20,12 +20,13 @@ def _declared(name: str, domain: str, title: str, text: str, identity: dict) -> 
     return profile, page
 
 
-def test_registry_declared_publishes_when_name_identity_fails() -> None:
-    # Live Work System / Kitchn pages score 0.3 in the identity gate; the declaration plus corroboration decides.
+def test_registry_declared_brand_without_corrobation_is_withheld() -> None:
+    # S50: a registry declaration cannot override a related/group first-party result.
     profile, page = _declared("Work System Norway AS", "worksystem.no", "Hjem", "Work System leverer arbeidsklær og verneutstyr. post@worksystem.no",
                               {"publishable": False, "score": 0.3, "group_or_brand": True})
     result = assess_g4_ownership(profile, page, candidate_source="registry_website")
-    assert result["rule"] == "g4_registry_declared"
+    assert not result["publishable"]
+    assert result["rule"] is None
 
 
 def test_exact_org_number_from_identity_gate_publishes() -> None:
@@ -43,7 +44,7 @@ def test_cooperative_manager_page_needs_own_number_or_full_name() -> None:
                               {"publishable": False, "score": 0.3})
     assert assess_g4_ownership(profile, page, candidate_source="registry_website")["rule"] != "g4_registry_declared"
     page["value"]["main_text_excerpt"] += " Velkommen til Sameiet St Olav"
-    assert assess_g4_ownership(profile, page, candidate_source="registry_website")["rule"] == "g4_registry_declared"
+    assert not assess_g4_ownership(profile, page, candidate_source="registry_website")["publishable"]
 
 
 def test_own_legal_name_is_not_a_foreign_brand() -> None:

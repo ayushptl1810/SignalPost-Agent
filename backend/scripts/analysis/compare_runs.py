@@ -125,7 +125,32 @@ def _identity_assessment(claim: dict[str, Any] | None, organisation_number: str)
     }
 
 
-def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, Any]:
+def _presence_flips(
+    before_rows: dict[str, dict[str, Any]],
+    after_rows: dict[str, dict[str, Any]],
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
+    flips: dict[str, list[dict[str, Any]]] = {}
+    counts: dict[str, int] = {}
+    for family in FAMILIES:
+        rows: list[dict[str, Any]] = []
+        for org in sorted(set(before_rows) | set(after_rows)):
+            before_present = bool(_values(before_rows.get(org, {}), family))
+            after_present = bool(_values(after_rows.get(org, {}), family))
+            if before_present == after_present:
+                continue
+            rows.append({
+                "organisation_number": org,
+                "before": before_present,
+                "after": after_present,
+            })
+        flips[family] = rows
+        counts[family] = len(rows)
+    return flips, counts
+
+
+def compare_runs(before_path: str | Path, after_path: str | Path, *, mode: str = "default") -> dict[str, Any]:
+    if mode not in {"default", "stability"}:
+        raise ValueError("mode must be default or stability")
     before_rows = {_org(row): row for row in _rows(before_path) if _org(row)}
     after_rows = {_org(row): row for row in _rows(after_path) if _org(row)}
     families: dict[str, dict[str, int]] = {}
@@ -175,15 +200,21 @@ def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, A
     }
     newly_published.sort(key=lambda item: (item["family"], item["organisation_number"], item["url"]))
     newly_published_websites.sort(key=lambda item: (item["organisation_number"], item["url"]))
-    return {
+    report = {
         "before": str(before_path),
         "after": str(after_path),
+        "mode": mode,
         "families": families,
         "newly_published": newly_published,
         "newly_published_websites": newly_published_websites,
         "official_website_regressions": official_website_regressions,
         "official_website_regression_counts": official_website_regression_counts,
     }
+    if mode == "stability":
+        presence_flips, presence_flip_counts = _presence_flips(before_rows, after_rows)
+        report["presence_flips"] = presence_flips
+        report["presence_flip_counts"] = presence_flip_counts
+    return report
 
 
 def main() -> None:
@@ -191,13 +222,27 @@ def main() -> None:
     parser.add_argument("--before", required=True, help="Baseline envelope JSONL (or .gz)")
     parser.add_argument("--after", required=True, help="Candidate-seed envelope JSONL (or .gz)")
     parser.add_argument("--output", help="Optional JSON report path")
+    parser.add_argument("--mode", choices=("default", "stability"), default="default", help="Default compares URLs; stability compares family presence flips")
+    parser.add_argument("--max-website-flips", type=int, default=2, help="Stability-mode website flip threshold (default: 2)")
     args = parser.parse_args()
-    report = compare_runs(args.before, args.after)
+    if args.max_website_flips < 0:
+        parser.error("--max-website-flips must be non-negative")
+    report = compare_runs(args.before, args.after, mode=args.mode)
     if args.output:
         destination = Path(args.output)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.mode == "stability":
+        for family in FAMILIES:
+            print(f"{family} presence flips: {report['presence_flip_counts'][family]}", file=sys.stderr)
+        if report["presence_flip_counts"]["official_website"] > args.max_website_flips:
+            print(
+                f"official_website presence flips exceed threshold: {report['presence_flip_counts']['official_website']} > {args.max_website_flips}",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        return
     for kind in ("lost", "changed"):
         print(
             f"official_website {kind}: {report['official_website_regression_counts'][kind]}",

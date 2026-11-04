@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.parse
 from collections import Counter
@@ -73,8 +74,28 @@ RELATED_ONLY_TEXT_MARKERS = (
 )
 HOUSING_COOP_MARKERS = frozenset({"sameie", "sameiet", "borettslag", "boligbyggelag", "boligsameie", "bbl"})
 
+# S50 precision hardening is deliberately conservative.  The switch is an
+# emergency rollback for a live planner run; the guarded path remains the
+# default and all hard identity/SSRF/robots gates stay in force.
+PRECISION_GUARDS_ENV = "SIGNALPOST_PRECISION_GUARDS"
+FOREIGN_CC_TLDS = frozenset({
+    "at", "be", "ch", "cz", "de", "dk", "es", "fi", "fr", "gb", "ie", "is", "it", "lu", "nl", "pl", "se", "uk",
+})
+FOREIGN_ENTITY_FORM_RE = re.compile(r"\b(?:AB|GMBH|LTD|LIMITED|OY|S\.A\.|SAS|B\.V\.)\b", re.I)
+FOREIGN_MARKER_RE = re.compile(
+    r"\b(?:sweden|swedish|sverige|sveriges|filipstad|germany|german|deutschland|france|french|paris|united\s+kingdom|uk|england|denmark|danish|finland|finnish|europ(?:e|ean))\b"
+    r"|(?:\+|00)(?:31|32|33|41|43|45|46|48|49|44|358|420)\b",
+    re.I,
+)
+FOREIGN_LANGUAGE_VALUES = frozenset({"sv", "sv-se", "da", "da-dk", "de", "de-de", "fr", "fr-fr", "fi", "fi-fi", "nl", "nl-nl", "pl", "pl-pl"})
+
 
 _tokens = fold_tokens
+
+
+def precision_guards_enabled(env: dict[str, str] | None = None) -> bool:
+    values = env if env is not None else os.environ
+    return str(values.get(PRECISION_GUARDS_ENV, "1")).strip() != "0"
 
 
 def _first(*values: Any) -> str:
@@ -666,6 +687,108 @@ def _identity_evidence_text(website: dict[str, Any]) -> str:
     return " ".join(str(part or "") for part in parts)
 
 
+def _precision_corroboration(
+    profile: dict[str, Any],
+    website: dict[str, Any],
+    text: str,
+    signals: dict[str, Any],
+) -> dict[str, Any]:
+    """Summarise registry proof without copying contact values into diagnostics."""
+    raw = _registry_raw(profile)
+    _street, postcode, place, municipality = _registry_address(profile, raw)
+    compact = re.sub(r"\D", "", text)
+    postcode_digits = re.sub(r"\D", "", postcode)
+    page_tokens = set(_tokens(text))
+    place_tokens = set(_tokens(place or municipality))
+    street_tokens = set(_tokens(_street))
+    own_number = digits_only(profile.get("organisation_number"))
+    page_numbers = extract_org_numbers(text)
+    identity = (website.get("value") or {}).get("identity_assessment") or {}
+    page_numbers.update(
+        digits_only(number)
+        for number in identity.get("page_organisation_numbers") or []
+        if digits_only(number)
+    )
+    own_org_number = bool(
+        own_number
+        and own_number in page_numbers
+        or signals.get("legal_org_number_match")
+        or signals.get("structured_organisation_number_match")
+    )
+    postcode_match = bool(postcode_digits and postcode_digits in compact)
+    town_match = bool(place_tokens and place_tokens & page_tokens)
+    street_match = bool(street_tokens and len(street_tokens & page_tokens) >= 1)
+    proof = {
+        "org_number": own_org_number,
+        "registry_postcode": postcode_match,
+        "registry_town": town_match,
+        "registry_phone": bool(signals.get("phone_match")),
+        "registry_email": bool(signals.get("registry_email_domain_match")),
+        "registry_street": street_match,
+    }
+    return {
+        "proof": proof,
+        "proof_type": "org_number" if proof["org_number"] else next((key for key, present in proof.items() if present), None),
+        "has_corroboration": any(proof.values()),
+        "page_organisation_numbers": sorted(page_numbers),
+    }
+
+
+def _precision_guard(
+    profile: dict[str, Any],
+    website: dict[str, Any],
+    *,
+    signals: dict[str, Any],
+    identity: dict[str, Any],
+    base_status: str | None = None,
+    related: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return the S50 precision vetoes used by both G3 and additive G4."""
+    text, _header = _page_text(website)
+    value = website.get("value") or {}
+    final_url = str(value.get("final_url") or website.get("source_url") or "")
+    final_domain = registered_domain(final_url) if final_url else ""
+    parsed = urllib.parse.urlparse(final_url)
+    language = str(value.get("lang") or value.get("language") or value.get("html_lang") or "").strip().casefold()
+    foreign_cc_tld = final_domain.rsplit(".", 1)[-1].casefold() in FOREIGN_CC_TLDS if "." in final_domain else False
+    foreign_marker = bool(FOREIGN_MARKER_RE.search(text))
+    foreign_language = language in FOREIGN_LANGUAGE_VALUES
+    entity_form = bool(FOREIGN_ENTITY_FORM_RE.search(text))
+    foreign_presenting = bool(foreign_cc_tld or foreign_marker or (foreign_language and parsed.hostname))
+    corroboration = _precision_corroboration(profile, website, text, signals)
+    identity_group = bool(identity.get("group_or_brand") or signals.get("group_or_brand"))
+    related_only = bool((related or {}).get("related_only"))
+    related_status = base_status in {"related_entity"}
+    insufficient_without_proof = base_status == "insufficient_evidence" and not corroboration["has_corroboration"]
+    foreign_veto = bool(foreign_presenting and (entity_form or foreign_marker) and not corroboration["has_corroboration"])
+    group_veto = bool(identity_group or related_only or related_status)
+    zero_corroboration = bool(not corroboration["has_corroboration"])
+    blocked = bool(precision_guards_enabled() and (group_veto or foreign_veto or zero_corroboration or insufficient_without_proof))
+    reasons: list[str] = []
+    if group_veto:
+        reasons.append("group_or_related_entity")
+    if foreign_veto:
+        reasons.append("foreign_entity_or_country_marker_without_registry_proof")
+    if zero_corroboration:
+        reasons.append("no_org_number_or_independent_registry_corroboration")
+    if insufficient_without_proof and "no_org_number_or_independent_registry_corroboration" not in reasons:
+        reasons.append("first_party_insufficient_without_registry_proof")
+    return {
+        "enabled": precision_guards_enabled(),
+        "blocked": blocked,
+        "group_or_brand": group_veto,
+        "foreign_veto": foreign_veto,
+        "zero_corroboration": zero_corroboration,
+        "foreign_presenting": foreign_presenting,
+        "foreign_entity_form": entity_form,
+        "foreign_marker": foreign_marker,
+        "language": language or None,
+        "final_domain": final_domain,
+        "corroboration": corroboration,
+        "reasons": reasons,
+    }
+
+
 def assess_g4_ownership(
     profile: dict[str, Any],
     website: dict[str, Any],
@@ -690,6 +813,14 @@ def assess_g4_ownership(
     related = detect_related_only_site(profile, website)
     signals = base.get("signals") or {}
     identity = (website.get("value") or {}).get("identity_assessment") or {}
+    precision = _precision_guard(
+        profile,
+        website,
+        signals=signals,
+        identity=identity,
+        base_status=str(base.get("status") or ""),
+        related=related,
+    )
     own_number = digits_only(profile.get("organisation_number"))
     own_org_evidence = bool(signals.get("legal_org_number_match") or signals.get("structured_organisation_number_match") or (identity.get("score") == 1.0 and own_number in {digits_only(n) for n in identity.get("page_organisation_numbers") or []}))
     registry_tie = candidate_source in {"registry_website", "registry_email_domain"} and bool(signals.get("address_match") or signals.get("phone_match") or address_match)
@@ -702,6 +833,7 @@ def assess_g4_ownership(
         and not signals.get("listing_path_marker")
         and not signals.get("contradicted")
         and not signals.get("group_related_only")
+        and not precision.get("group_or_brand")
         and not related.get("related_only")
         and not signals.get("third_party_marker")
         and not signals.get("three_or_more_org_numbers")
@@ -790,10 +922,12 @@ def assess_g4_ownership(
     if managed_entity and not registry_declared.get("org_number_on_page"):
         names_this_company = False
         brand_page = True
-    if registry_declared.get("publishable") and (names_this_company or not (cooperative_page or brand_page)) and (own_org_evidence or not signals.get("sports_name_only")):
+    if registry_declared.get("publishable") and not precision.get("blocked") and (names_this_company or not (cooperative_page or brand_page)) and (own_org_evidence or not signals.get("sports_name_only")):
         rule = "g4_registry_declared"
-    if registry_declared_floor.get("publishable") and rule is None:
+    if registry_declared_floor.get("publishable") and rule is None and not precision.get("blocked"):
         rule = "g4_registry_declared_floor"
+    if precision.get("blocked"):
+        rule = None
     result = {
         **base,
         "publishable": bool(rule),
@@ -805,14 +939,18 @@ def assess_g4_ownership(
         "would_publish_search_fill_name_postcode": would_publish_search_fill_name_postcode,
         "would_publish_registry_floor": bool(registry_declared_floor.get("publishable")),
         "related_only": related,
+        "precision_guard": precision,
     }
     if rule == "g4_registry_declared":
         result["published_url"] = registry_declared.get("declared_url") or (website.get("value") or {}).get("final_url")
     elif rule == "g4_registry_declared_floor":
         result["published_url"] = (website.get("value") or {}).get("final_url") or website.get("source_url")
-    if not result["publishable"] and related.get("related_only"):
+    if not result["publishable"] and (related.get("related_only") or precision.get("group_or_brand")):
         result["status"] = "related_entity"
-        result["reasons"] = [str(related.get("reason"))]
+        result["reasons"] = list(precision.get("reasons") or [str(related.get("reason"))])
+    elif not result["publishable"] and precision.get("blocked"):
+        result["status"] = "insufficient_evidence"
+        result["reasons"] = list(precision.get("reasons") or ["precision guard rejected the candidate"])
     elif result["publishable"]:
         result["status"] = "first_party"
         result["reasons"] = [f"G4 rule {rule} passed with the existing identity and SSRF-safe fetch gates"]
@@ -894,6 +1032,15 @@ def assess_first_party_ownership(
         "sports_name_only": sports_name_only,
         "registered_person_match": _registered_person_match(profile, text),
     }
+    precision = _precision_guard(
+        profile,
+        website,
+        signals=signals,
+        identity=identity,
+    )
+    signals["precision_corroboration"] = precision["corroboration"]
+    signals["precision_foreign_veto"] = bool(precision["foreign_veto"])
+    signals["precision_zero_corroboration"] = bool(precision["zero_corroboration"])
     medium_evidence_count = sum(bool(signals[name]) for name in ("registry_email_domain_match", "phone_match", "address_match"))
     blocked = signals["blocked_host"] or signals["directory_marker"] or signals["listing_path_marker"] or signals["third_party_marker"] or signals["parking_marker"] or signals["three_or_more_org_numbers"]
     group_or_brand = signals["group_or_brand"]
@@ -909,6 +1056,7 @@ def assess_first_party_ownership(
         and not signals["contradicted"]
         and not group_or_brand
         and not signals["group_related_only"]
+        and not precision["blocked"]
         and (signals["legal_org_number_match"] or not signals["delegated_contact"])
         and (signals["legal_org_number_match"] or not signals["sports_name_only"])
         and not signals["delegated_contact"]
@@ -933,6 +1081,7 @@ def assess_first_party_ownership(
         and not signals["contradicted"]
         and not group_or_brand
         and not signals["group_related_only"]
+        and not precision["blocked"]
         and signals["legal_name_match"]
         and (signals["legal_org_number_match"] or not signals["delegated_contact"])
         and (signals["legal_org_number_match"] or not signals["sports_name_only"])
@@ -944,6 +1093,7 @@ def assess_first_party_ownership(
         and not signals["contradicted"]
         and not group_or_brand
         and not signals["group_related_only"]
+        and not precision["blocked"]
         and (signals["legal_org_number_match"] or not signals["delegated_contact"])
         and (signals["legal_org_number_match"] or not signals["sports_name_only"])
         and ((signals["registry_website_match"] and (signals["legal_org_number_match"] or signals["structured_organisation_number_match"] or signals["legal_name_match"])) or (contact_match and corroboration) or (signals["phone_match"] and signals["address_match"]) or relaxed_publishable or imprint_publishable or istat_publishable)
@@ -969,7 +1119,7 @@ def assess_first_party_ownership(
         reasons = ["exact-entity evidence is corroborated by domain ownership/contact and address or structured evidence"]
     else:
         status = "insufficient_evidence"
-        reasons = ["candidate lacks enough first-party contact and corroborating address/domain evidence"]
+        reasons = list(precision.get("reasons") or ["candidate lacks enough first-party contact and corroborating address/domain evidence"])
     return {
         "status": status,
         "publishable": publishable,
@@ -981,5 +1131,6 @@ def assess_first_party_ownership(
         "relax_address_gate": relax_address_gate,
         "relax_imprint_gate": relax_imprint_gate,
         "istat_gate": istat_gate,
+        "precision_guard": precision,
         "reasons": reasons,
     }

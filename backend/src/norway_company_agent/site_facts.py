@@ -20,7 +20,7 @@ from email.utils import parsedate_to_datetime
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -59,6 +59,7 @@ CAREER_CONTENT_RE = re.compile(
     r"\b(?:apply\s+now|send\s+(?:an\s+)?application|submit\s+(?:an\s+)?application)\b)",
     re.I,
 )
+CAREERS_ONE_HOP_RE = re.compile(r"(?:karriere|jobb|ledige[\s_-]+stillinger|rekruttering)", re.I)
 CAREER_SOFT_404_RE = re.compile(
     r"\b(?:404|page\s+not\s+found|not\s+found|siden\s+finnes\s+ikke|finner\s+ikke\s+siden|"
     r"denne\s+siden\s+finnes\s+ikke)\b",
@@ -412,6 +413,25 @@ def _career_anchor_label(value: Any) -> bool:
 
 def _is_career_link(url: str, label: Any = "") -> bool:
     return _job_page_is_career_url(url) or _career_anchor_label(label)
+
+
+def careers_one_hop_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Enable the bounded same-host homepage career hop unless explicitly off."""
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_CAREERS_ONE_HOP", "1")).strip() != "0"
+
+
+def _careers_one_hop_link(url: str, label: Any = "") -> bool:
+    parsed = urllib.parse.urlparse(str(url or ""))
+    path = urllib.parse.unquote(parsed.path or "")
+    text = " ".join(BeautifulSoup(str(label or ""), "lxml").get_text(" ", strip=True).split())
+    return bool(CAREERS_ONE_HOP_RE.search(f"{path} {text}"))
+
+
+def _is_homepage_url(base_url: str, page_url: str) -> bool:
+    if not _same_site(base_url, page_url):
+        return False
+    return urllib.parse.urlparse(page_url).path.rstrip("/") == ""
 
 
 def _career_subdomain_candidates(base_url: str) -> list[str]:
@@ -2141,6 +2161,7 @@ def enrich_site_facts(
         return facts, facts["metrics"]
     value = website.get("value") or {}
     careers_enabled = str(os.environ.get("SIGNALPOST_CAREERS_URL", "1")).strip() != "0"
+    careers_one_hop = careers_enabled and careers_one_hop_enabled()
     base_url = str(value.get("final_url") or website.get("source_url") or "")
     now = time.monotonic()
     local_deadline = now + max(0.0, float(total_budget_seconds))
@@ -2149,15 +2170,31 @@ def enrich_site_facts(
     feed_candidates: list[tuple[str, str, bool]] = []
     activity_candidates: list[tuple[str, str, bool]] = []
     career_candidates: list[tuple[str, str, bool]] = []
+    one_hop_career_candidates: list[tuple[str, str, bool]] = []
     about_candidates: list[tuple[str, str, bool]] = []
-    for page in _site_pages(website):
+    pages = _site_pages(website)
+    verified_career_in_pages = any(
+        _career_page_candidate(page, base_url=base_url, company_name=str(profile.get("name") or (profile.get("raw") or {}).get("navn") or ""))
+        for page in pages
+    )
+    for page in pages:
         for link in page.get("links") or []:
-            target = urllib.parse.urljoin(str(page.get("url") or base_url), str(link.get("url") or link.get("href") or ""))
+            page_url = str(page.get("url") or base_url)
+            target = urllib.parse.urljoin(page_url, str(link.get("url") or link.get("href") or ""))
             text = str(link.get("text") or "").casefold()
             target_path = urllib.parse.urlparse(target).path.casefold()
             if target_path.endswith((".xml", ".rss", ".atom")) or "feed" in target_path or text in {"rss", "atom", "feed", "nyhetsfeed"}:
                 if _feed_url_allowed(target):
                     feed_candidates.append((target, "feed", False))
+                continue
+            is_homepage_career_link = _is_homepage_url(base_url, page_url) and _same_site(base_url, target) and _careers_one_hop_link(target, text)
+            if is_homepage_career_link:
+                # This is the S50 one-hop path.  It is intentionally one
+                # candidate, same-host only, and disabled as a unit by the
+                # kill switch; generic career probing remains available for
+                # non-homepage links.
+                if careers_one_hop and not verified_career_in_pages and target not in {item[0] for item in one_hop_career_candidates}:
+                    one_hop_career_candidates.append((target, "career", False))
                 continue
             is_career = careers_enabled and _is_career_link(target, text)
             is_activity = _path_has_term(target, ACTIVITY_TERMS) or _news_subdomain(target)
@@ -2172,12 +2209,15 @@ def enrich_site_facts(
             feed_url = urllib.parse.urljoin(str(page.get("url") or base_url), str(feed))
             if _feed_url_allowed(feed_url):
                 feed_candidates.append((feed_url, "feed", False))
-    pages = _site_pages(website)
     recall_v2 = _career_recall_v2_enabled()
     eligible_career_candidates = [
         candidate for candidate in career_candidates
         if _job_url_allowed(base_url, candidate[0])
     ]
+    if one_hop_career_candidates:
+        # Keep the existing T4 verification, but spend exactly one fetch on
+        # the first deterministic homepage nomination before any blind probe.
+        eligible_career_candidates = one_hop_career_candidates[:1]
     # Order: linked careers pages, about pages (depth 2, only without a careers link), linked
     # news/feeds, one shared sitemap, then blind careers and news probes alternating so neither
     # family starves the other (S29 live: six news probes used the whole budget and Studix,
@@ -2192,7 +2232,7 @@ def enrich_site_facts(
         for path in ("/aktuelt", "/nyheter", "/news", "/blogg", "/presse", "/en/news"):
             guessed_news.append((urllib.parse.urljoin(base_url, path), "activity", True))
     guessed_careers: list[tuple[str, str, bool]] = []
-    if careers_enabled and not eligible_career_candidates:
+    if careers_enabled and not eligible_career_candidates and not verified_career_in_pages:
         career_subdomains = _career_subdomain_candidates(base_url)
         career_paths = [urllib.parse.urljoin(base_url, path) for path in ("/careers", "/karriere", "/jobb", "/ledige-stillinger", "/ledige-stillingar", "/jobs")]
         if career_subdomains:
@@ -2234,6 +2274,10 @@ def enrich_site_facts(
     news_requests = 0
     career_requests = 0
     metrics = {"requests": 0, "bytes": 0, "latencies_ms": [], "extra_requests": 0, "news_requests": 0, "article_requests": 0, "extra_errors": [], "phase_timings_ms": {"activity": 0.0, "hiring": 0.0, "brief": 0.0, "parse": 0.0, "dns": 0.0, "fetch": 0.0}}
+    one_hop_urls = {item[0] for item in one_hop_career_candidates}
+    metrics["careers_one_hop_enabled"] = bool(careers_one_hop)
+    metrics["careers_one_hop_candidates"] = len(one_hop_career_candidates)
+    metrics["careers_one_hop_fetched"] = 0
     while news_queue:
         target, kind, _guessed = news_queue.pop(0)
         if metrics["extra_requests"] >= max_extra_requests or time.monotonic() >= local_deadline:
@@ -2283,6 +2327,8 @@ def enrich_site_facts(
         if kind == "career":
             career_requests += 1
             metrics["career_requests"] = career_requests
+            if target in one_hop_urls:
+                metrics["careers_one_hop_fetched"] += 1
         for phase, elapsed in (operation.get("phase_timings_ms") or {}).items():
             metrics["phase_timings_ms"][phase] = metrics["phase_timings_ms"].get(phase, 0.0) + float(elapsed or 0.0)
         if document:

@@ -130,14 +130,14 @@ class BriefQualityTests(unittest.TestCase):
     def test_second_chance_retries_by_failure_kind_and_strong_source(self) -> None:
         state = {
             "2": {"discovery": {"state": "failed", "candidates": [{"source": "name_derived_no", "state": "failed", "failure_kind": "timeout", "failure_class": None}]}},
-            "3": {"discovery": {"state": "failed", "candidates": [{"source": "name_derived_no", "state": "failed", "failure_kind": "connect", "failure_class": None}]}},
+            "3": {"discovery": {"state": "failed", "candidates": [{"source": "candidate_seed_file", "state": "failed", "failure_kind": "connect", "failure_class": "transient"}]}},
             "4": {"discovery": {"state": "not_available", "candidates": [{"source": "registry_website", "state": "not_available", "failure_class": "permanent"}]}},
             "5": {"discovery": {"state": "not_available", "candidates": [{"source": "name_derived_no", "state": "not_available", "failure_kind": "resolution", "failure_class": "permanent", "requested_url": "https://resolved.example/"}]}},
             "6": {"discovery": {"state": "available", "candidates": [{"source": "registry_website", "state": "available", "failure_class": None}]}},
         }
-        self.assertEqual(_second_chance_retry_orgs(state), ["4", "2", "3"])
+        self.assertEqual(_second_chance_retry_orgs(state), ["3"])
         refreshed = {"5": {"resolved.example": {"resolved": True}}}
-        self.assertEqual(_second_chance_retry_orgs(state, refreshed), ["4", "2", "3", "5"])
+        self.assertEqual(_second_chance_retry_orgs(state, refreshed), ["3"])
 
     def test_six_hundred_nxdomain_only_companies_retry_none(self) -> None:
         state = {
@@ -148,14 +148,14 @@ class BriefQualityTests(unittest.TestCase):
         }
         self.assertEqual(_second_chance_retry_orgs(state), [])
 
-    def test_second_chance_caps_name_derived_candidates_at_three(self) -> None:
+    def test_second_chance_rejects_name_derived_candidates(self) -> None:
         item = {"discovery": {"state": "not_available", "candidates": [
             {"source": "name_derived_no", "state": "failed", "failure_kind": "timeout"},
             {"source": "name_derived_no", "state": "failed", "failure_kind": "resolution"},
             {"source": "name_derived_distinctive_com", "state": "failed", "failure_kind": "connect"},
             {"source": "name_derived_no", "state": "failed", "failure_kind": "timeout"},
         ]}}
-        self.assertEqual(len(_second_chance_retry_candidates(item)), 3)
+        self.assertEqual(_second_chance_retry_candidates(item), [])
 
     def test_second_chance_reresolves_name_hosts_with_a_short_resolver_call(self) -> None:
         state = {"1": {"discovery": {"state": "not_available", "candidates": [
@@ -175,35 +175,34 @@ class BriefQualityTests(unittest.TestCase):
     def test_second_chance_reports_counts_by_failure_kind(self) -> None:
         state = {
             "1": {"discovery": {"state": "failed", "candidates": [
-                {"source": "registry_website", "state": "failed", "failure_kind": "resolution"},
-                {"source": "name_derived_no", "state": "failed", "failure_kind": "timeout"},
-                {"source": "name_derived_no", "state": "failed", "failure_kind": "connect"},
+                {"source": "registry_website", "state": "failed", "failure_kind": "timeout"},
+                {"source": "candidate_seed_file", "state": "failed", "failure_kind": "connect"},
+                {"source": "wikidata_p856_cache", "state": "failed", "status_code": 502},
             ]}},
         }
-        self.assertEqual(_second_chance_failure_kind_counts(state, ["1"]), {"connect": 1, "resolution": 1, "timeout": 1})
+        self.assertEqual(_second_chance_failure_kind_counts(state, ["1"]), {"connect": 1, "http_5xx": 1, "timeout": 1})
 
     def test_second_chance_reports_selected_count_by_reason(self) -> None:
         state = {
             "strong": {"discovery": {"state": "failed", "candidates": [
-                {"source": "registry_website", "state": "failed", "failure_kind": "resolution"},
+                {"source": "registry_website", "state": "failed", "failure_kind": "timeout"},
             ]}},
             "timeout": {"discovery": {"state": "failed", "candidates": [
                 {"source": "other", "state": "failed", "failure_kind": "timeout"},
             ]}},
-            "reresolved": {"discovery": {"state": "failed", "candidates": [
-                {"source": "name_derived_no", "state": "failed", "failure_kind": "resolution", "requested_url": "https://now-resolves.no/"},
+            "seed": {"discovery": {"state": "failed", "candidates": [
+                {"source": "candidate_seed_file", "state": "failed", "failure_kind": "connect"},
             ]}},
         }
-        refreshed = {"reresolved": {"now-resolves.no": {"resolved": True}}}
-        selected = _second_chance_retry_orgs(state, refreshed)
-        self.assertEqual(selected, ["strong", "timeout", "reresolved"])
+        selected = _second_chance_retry_orgs(state)
+        self.assertEqual(selected, ["strong", "seed"])
         self.assertEqual(
-            _second_chance_selection_reason_counts(state, selected, refreshed),
-            {"strong_source": 1, "timeout_connect": 1, "reresolved_host": 1},
+            _second_chance_selection_reason_counts(state, selected),
+            {"registry_declared": 1, "seed": 1, "wikidata_cache": 0},
         )
         self.assertEqual(
-            _second_chance_failure_kind_counts(state, selected, refreshed),
-            {"connect": 0, "resolution": 2, "timeout": 1},
+            _second_chance_failure_kind_counts(state, selected),
+            {"connect": 1, "http_5xx": 0, "timeout": 1},
         )
 
     def test_slow_second_chance_hits_cap_and_reports_skipped(self) -> None:
@@ -224,7 +223,7 @@ class BriefQualityTests(unittest.TestCase):
         self.assertLessEqual(len(started), 4)
         self.assertEqual(completed, [])
 
-    def test_reresolved_and_timeout_candidates_are_retried_and_published(self) -> None:
+    def test_allowed_timeout_candidate_is_retried_and_published(self) -> None:
         state = {
             "resolved": {"discovery": {"state": "failed", "candidates": [
                 {"source": "name_derived_no", "state": "failed", "failure_kind": "resolution", "requested_url": "https://recovers.no/"},
@@ -233,8 +232,7 @@ class BriefQualityTests(unittest.TestCase):
                 {"source": "registry_email_domain", "state": "failed", "failure_kind": "timeout"},
             ]}},
         }
-        refreshed = {"resolved": {"recovers.no": {"resolved": True}}}
-        selected = _second_chance_retry_orgs(state, refreshed)
+        selected = _second_chance_retry_orgs(state)
         calls = []
 
         def retry(org: str):
@@ -244,10 +242,10 @@ class BriefQualityTests(unittest.TestCase):
         completed, _report = _run_second_chance_with_cap(
             selected, retry, cap_seconds=1.0, run_deadline=None, workers=2,
         )
-        self.assertCountEqual(calls, ["timeout", "resolved"])
+        self.assertEqual(calls, ["timeout"])
         self.assertEqual(
             {org for org, discovery, _metric in completed if _discovery_published(discovery, gate="g4")},
-            {"timeout", "resolved"},
+            {"timeout"},
         )
 
     def test_second_chance_fetcher_recovers_after_one_timeout(self) -> None:
@@ -256,7 +254,7 @@ class BriefQualityTests(unittest.TestCase):
         def flaky_discovery(*_args, **_kwargs):
             calls.append(len(calls) + 1)
             if len(calls) == 1:
-                return {"states": {"official_website": "failed"}, "candidates": [{"source": "registry_website", "state": "failed", "failure_class": "transient"}]}
+                return {"states": {"official_website": "failed"}, "candidates": [{"source": "registry_website", "state": "failed", "failure_kind": "timeout", "failure_class": "transient"}]}
             return {"states": {"official_website": "available"}, "website": {"evidence": {"status": "available"}}, "candidates": [{"source": "registry_website", "state": "available"}]}
 
         profile = {"organisation_number": "1", "raw": {"navn": "Example AS"}}

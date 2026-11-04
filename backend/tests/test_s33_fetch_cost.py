@@ -176,7 +176,7 @@ class RobotsAndSecondChanceTests(unittest.TestCase):
         self.assertEqual(blocked["status"], "blocked")
         self.assertEqual(metrics["requests"], 1)
 
-    def test_re_resolved_name_timeout_precedes_dead_name_guess(self) -> None:
+    def test_name_timeout_candidates_are_not_retried(self) -> None:
         state = {
             "live": {"discovery": {"state": "failed", "candidates": [{
                 "source": "name_derived_no", "state": "failed", "failure_kind": "timeout", "homepage_timed_out": True,
@@ -188,7 +188,7 @@ class RobotsAndSecondChanceTests(unittest.TestCase):
             }]}},
         }
         refreshed = {"live": {"live-again.no": {"resolved": True}}, "dead": {}}
-        self.assertEqual(batch._second_chance_retry_orgs(state, refreshed), ["live", "dead"])
+        self.assertEqual(batch._second_chance_retry_orgs(state, refreshed), [])
 
 
 class AuditAndVariantTests(unittest.TestCase):
