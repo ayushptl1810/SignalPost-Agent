@@ -1489,6 +1489,27 @@ def _fetch_website_once(
                 website_quote = quote_for(exact, text, text_view="extracted_v1")
                 if website_quote:
                     break
+        if website_quote is None:
+            # A bounded secondary page can carry the only readable identity
+            # text (for example a contact page on a JS-shell homepage). Keep
+            # that verbatim span instead of emitting an available live record
+            # that the evidence contract must later downgrade. The page's own
+            # hashes and URL travel with the quote for auditability.
+            for page in value.get("pages") or []:
+                if not isinstance(page, dict):
+                    continue
+                page_text = str(page.get("main_text_excerpt") or page.get("identity_text_excerpt") or "")
+                if not page_text:
+                    continue
+                for exact in (page.get("title"), page.get("identity_text_excerpt"), page.get("main_text_excerpt")):
+                    website_quote = quote_for(exact, page_text, text_view="extracted_v1")
+                    if website_quote:
+                        for key in ("url", "content_sha256", "text_sha256", "archive_path", "text_archive_path"):
+                            if page.get(key) is not None:
+                                website_quote[key] = page[key]
+                        break
+                if website_quote:
+                    break
         record = evidence("website", "available", "registry_linked_company_website", final_url, value=value, note="Company-controlled claim layer; not an official registry fact", content_sha256=value["content_sha256"])
         record.update({
             "archive_path": value.get("archive_path"),

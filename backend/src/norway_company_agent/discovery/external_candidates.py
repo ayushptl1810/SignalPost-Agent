@@ -36,9 +36,9 @@ CANDIDATE_SEED_ENV = "SIGNALPOST_CANDIDATE_SEEDS"
 CANDIDATE_SEED_FILENAME = "website-candidate-seeds.json.gz"
 CANDIDATE_SEED_META_FILENAME = "website-candidate-seeds.meta.json"
 DEFAULT_CANDIDATE_SEED_PATH = Path(__file__).resolve().parents[3] / "data" / CANDIDATE_SEED_FILENAME
-# The artifact and resolver are deliberately shipped behind this false default
-# until the owner's smoke/999 yield probe authorises a separate flip commit.
-CANDIDATE_SEEDS_DEFAULT_ENABLED = False
+# S47's fill-only resolver is enabled by default; the explicit environment
+# value ``0`` or an empty value remains the kill switch.
+CANDIDATE_SEEDS_DEFAULT_ENABLED = True
 WIKIDATA_CACHE_ENV = "SIGNALPOST_WIKIDATA_CACHE"
 WIKIDATA_CACHE_PATH = Path("data/wikidata-no-websites.tsv")
 WIKIDATA_CACHE_SOURCE = "wikidata_cache"

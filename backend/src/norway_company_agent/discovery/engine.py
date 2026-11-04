@@ -66,10 +66,25 @@ def candidate_domains(
                 if existing and metadata.get("wikidata_social_links"):
                     existing["wikidata_social_links"] = metadata["wikidata_social_links"]
                     existing["wikidata_proof"] = metadata.get("wikidata_proof")
-                if existing and metadata.get("seed_sources") and existing.get("source") == "candidate_seed_file":
-                    merged = set(existing.get("seed_sources") or [])
-                    merged.update(metadata["seed_sources"])
-                    existing["seed_sources"] = sorted(merged)
+                if existing and source == "candidate_seed_file":
+                    existing_source = str(existing.get("source") or "")
+                    if existing_source.startswith("name_derived") or existing_source == "name_variant":
+                        # A seed nomination for a name-derived domain is not the
+                        # same fetch: it earns the seed proof depth and must be
+                        # moved to the deferred fill-only phase.  Stronger
+                        # registry/NAV/Wikidata candidates remain authoritative.
+                        found.remove(existing)
+                        existing["source"] = "candidate_seed_file"
+                        existing.pop("part_of_name", None)
+                        merged = set(existing.get("seed_sources") or [])
+                        merged.update(metadata.get("seed_sources") or [])
+                        existing["seed_sources"] = sorted(merged)
+                        found.append(existing)
+                        seed_candidates_added += 1
+                    elif existing_source == "candidate_seed_file":
+                        merged = set(existing.get("seed_sources") or [])
+                        merged.update(metadata.get("seed_sources") or [])
+                        existing["seed_sources"] = sorted(merged)
             return
         seen.add(domain)
         candidate = {"url": normalized, "domain": domain, "source": source, "related_only": str(related_only).lower()}
@@ -609,7 +624,7 @@ def process_record(
                     url,
                     timeout=tier_timeout,
                     request_policy=request_policy,
-                    max_secondary_pages=0 if tier_name_derived or is_seed else 1,
+                    max_secondary_pages=0 if tier_name_derived and not is_seed else 1,
                     max_total_seconds=max(0.1, min(seed_remaining, 8.0)) if is_seed and seed_remaining is not None else NAME_DERIVED_TOTAL if tier_name_derived else 8.0,
                 )
                 future_deadlines[url] = (
