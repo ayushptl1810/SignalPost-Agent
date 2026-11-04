@@ -53,8 +53,21 @@ Useful flags and environment overrides:
 | — | `SIGNALPOST_REACHABILITY_PROBE=0` | Disable the warn-only fixed-host reachability probe |
 | — | `SIGNALPOST_NAME_CANDIDATES=0` | Disable bounded name-derived candidate refinements |
 | — | `SIGNALPOST_WIKIDATA_CACHE=0` | Disable the declared Wikidata candidate cache |
+| — | `SIGNALPOST_CANDIDATE_SEEDS=PATH` / `0` | Enable the declared website seed nominations / disable them; default remains off pending S46 yield probe |
 | — | `SIGNALPOST_EVIDENCE_ARCHIVE=0` | Disable local evidence-body archiving |
 | — | `SIGNALPOST_EVIDENCE_DIR=PATH` | Select the evidence archive directory |
+
+## Sources and declared caches
+
+| Source | Runtime role | Status and licence |
+| --- | --- | --- |
+| Brønnøysundregistrene / NAV | Registry identity, registered sites, subunits and verified jobs | Official or declared local snapshots; see the run report for hashes and freshness |
+| Wikidata P2333/P856 cache | Exact organisation-number candidate nomination | Optional declared CC0 cache; live identity proof is still required |
+| `data/website-candidate-seeds.json.gz` | Kilde-derived website candidate nomination only | Default-off S46 artifact; derived database under ODbL with upstream/source terms in [`data/website-candidate-seeds.LICENSE.md`](data/website-candidate-seeds.LICENSE.md) |
+| Company-controlled live pages | Published website, social, hiring and own-site activity evidence | Re-fetched under SSRF/robots/identity/domain-uniqueness gates with dated URL, hash and quote |
+
+The S46 artifact is not evidence and does not bypass any gate. Rebuild it with
+`scripts/build/convert_kilde_seeds.py`; do not commit `data/seeds-src/`.
 
 The default command is keyless and costs `$0`. Every published fact carries a
 source URL, retrieval time, content hash, and a checkable verbatim quote when

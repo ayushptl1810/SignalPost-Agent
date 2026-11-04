@@ -178,16 +178,14 @@ def test_seed_candidates_are_after_stronger_sources_and_do_not_displace_registry
     assert "https://seed.no/" not in seen
 
 
-def test_seed_phase_runs_before_name_guesses_when_stronger_candidates_fail() -> None:
+def test_name_guesses_finish_before_seed_fill_when_stronger_candidates_fail() -> None:
     profile = _profile(seed_url="https://seed.no/")
     candidates = candidate_domains(profile)
     seen: list[str] = []
 
     def fetcher(url: str, **_kwargs: object):
         seen.append(url)
-        if "seed.no" in url or "example.no" in url:
-            return {"status": "failed", "source_url": url}, {"requests": 1, "bytes": 0, "failure_kind": "connect"}
-        return _site(url, "Example Drift AS Org.nr 923609016 Main Street 1 0123 Oslo"), {"requests": 1, "bytes": 10}
+        return {"status": "failed", "source_url": url}, {"requests": 1, "bytes": 0, "failure_kind": "connect"}
 
     process_record(
         profile,
@@ -195,9 +193,9 @@ def test_seed_phase_runs_before_name_guesses_when_stronger_candidates_fail() -> 
         resolved_domains={item["domain"]: {"resolved": True} for item in candidates},
         fetcher=fetcher,
     )
-    seed_index = next(index for index, url in enumerate(seen) if "seed.no" in url)
     name_index = next(index for index, url in enumerate(seen) if "exampledrift.no" in url)
-    assert seed_index < name_index
+    seed_index = next(index for index, url in enumerate(seen) if "seed.no" in url)
+    assert name_index < seed_index
 
 
 def test_shared_seed_domain_is_demoted_for_both_organisations() -> None:

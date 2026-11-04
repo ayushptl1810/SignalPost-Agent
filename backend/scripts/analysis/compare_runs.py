@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -65,11 +66,15 @@ def _fallback_values(row: dict[str, Any], family: str) -> list[Any]:
     return []
 
 
-def _values(row: dict[str, Any], family: str) -> list[Any]:
+def _available_entries(row: dict[str, Any], family: str) -> list[tuple[Any, dict[str, Any] | None]]:
     claims = _available_claims(row, family)
     if claims:
-        return [claim.get("value") for claim in claims]
-    return [value for value in _fallback_values(row, family) if value not in (None, "", [], {})]
+        return [(claim.get("value"), claim) for claim in claims]
+    return [(value, None) for value in _fallback_values(row, family) if value not in (None, "", [], {})]
+
+
+def _values(row: dict[str, Any], family: str) -> list[Any]:
+    return [value for value, _claim in _available_entries(row, family)]
 
 
 def _url(value: Any, *, claim: dict[str, Any] | None = None) -> str | None:
@@ -83,12 +88,49 @@ def _url(value: Any, *, claim: dict[str, Any] | None = None) -> str | None:
     return text if text.startswith(("https://", "http://")) else None
 
 
+def _official_website_urls(row: dict[str, Any]) -> list[str]:
+    urls: list[str] = []
+    for value, claim in _available_entries(row, "official_website"):
+        url = _url(value, claim=claim)
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+def _identity_assessment(claim: dict[str, Any] | None, organisation_number: str) -> dict[str, Any] | None:
+    if not claim:
+        return None
+    details = claim.get("value_details") or {}
+    pages = details.get("pages") if isinstance(details, dict) else None
+    first_page = pages[0] if isinstance(pages, list) and pages and isinstance(pages[0], dict) else {}
+    assessment = first_page.get("identity_assessment")
+    if not isinstance(assessment, dict):
+        return None
+    target = "".join(char for char in str(organisation_number) if char.isdigit())
+    page_numbers = assessment.get("page_organisation_numbers") or assessment.get("page_org_numbers") or []
+    page_numbers = page_numbers if isinstance(page_numbers, list) else [page_numbers]
+    explicit_on_page = assessment.get("organisation_number_on_page")
+    if explicit_on_page is None:
+        explicit_on_page = assessment.get("org_number_on_page")
+    on_page = explicit_on_page
+    if on_page is None:
+        on_page = any("".join(char for char in str(value) if char.isdigit()) == target for value in page_numbers)
+    matched_tokens = assessment.get("matched_tokens") or []
+    matched_tokens = list(matched_tokens) if isinstance(matched_tokens, list) else [str(matched_tokens)]
+    return {
+        "status": assessment.get("status"),
+        "score": assessment.get("score"),
+        "organisation_number_on_page": bool(on_page),
+        "matched_tokens": matched_tokens,
+    }
+
+
 def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, Any]:
     before_rows = {_org(row): row for row in _rows(before_path) if _org(row)}
     after_rows = {_org(row): row for row in _rows(after_path) if _org(row)}
     families: dict[str, dict[str, int]] = {}
-    newly_published: list[dict[str, str]] = []
-    newly_published_websites: list[dict[str, str]] = []
+    newly_published: list[dict[str, Any]] = []
+    newly_published_websites: list[dict[str, Any]] = []
     for family in FAMILIES:
         before_by_org = {org: _values(row, family) for org, row in before_rows.items()}
         after_by_org = {org: _values(row, family) for org, row in after_rows.items()}
@@ -99,10 +141,8 @@ def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, A
             if before_by_org.get(org) or not after_by_org.get(org):
                 continue
             row = after_rows[org]
-            claims = _available_claims(row, family)
             urls = []
-            for index, value in enumerate(after_by_org[org]):
-                claim = claims[index] if index < len(claims) else None
+            for value, claim in _available_entries(row, family):
                 url = _url(value, claim=claim)
                 if url and url not in urls:
                     urls.append(url)
@@ -110,7 +150,25 @@ def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, A
                 item = {"organisation_number": org, "family": family, "url": url}
                 newly_published.append(item)
                 if family == "official_website":
-                    newly_published_websites.append({"organisation_number": org, "url": url})
+                    website_item: dict[str, Any] = {"organisation_number": org, "url": url}
+                    for value, claim in _available_entries(row, family):
+                        if _url(value, claim=claim) == url:
+                            assessment = _identity_assessment(claim, org)
+                            if assessment is not None:
+                                website_item["identity_assessment"] = assessment
+                            break
+                    newly_published_websites.append(website_item)
+    official_website_regressions: list[dict[str, Any]] = []
+    for org in sorted(set(before_rows) | set(after_rows)):
+        before_urls = _official_website_urls(before_rows.get(org, {}))
+        after_urls = _official_website_urls(after_rows.get(org, {}))
+        if before_urls and before_urls != after_urls:
+            official_website_regressions.append({
+                "organisation_number": org,
+                "kind": "lost" if not after_urls else "changed",
+                "before": before_urls,
+                "after": after_urls,
+            })
     newly_published.sort(key=lambda item: (item["family"], item["organisation_number"], item["url"]))
     newly_published_websites.sort(key=lambda item: (item["organisation_number"], item["url"]))
     return {
@@ -119,6 +177,7 @@ def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, A
         "families": families,
         "newly_published": newly_published,
         "newly_published_websites": newly_published_websites,
+        "official_website_regressions": official_website_regressions,
     }
 
 
@@ -134,6 +193,11 @@ def main() -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    if report["official_website_regressions"]:
+        print("official_website changed/lost for organisations:", file=sys.stderr)
+        for item in report["official_website_regressions"]:
+            print(f"- {item['organisation_number']}: {item['kind']}", file=sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

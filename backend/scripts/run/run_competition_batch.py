@@ -56,6 +56,13 @@ SECOND_CHANCE_STRONG_SOURCES = frozenset({
     "subunit_website_or_email_domain",
 })
 SECOND_CHANCE_NAME_LIMIT = 3
+SEED_RUN_COUNTER_KEYS = (
+    "seeds_consulted",
+    "seeds_skipped_other_source_won",
+    "seeds_published",
+    "seed_fetch_errors",
+    "seed_fetch_timeouts",
+)
 
 
 def _is_name_derived_source(source: Any) -> bool:
@@ -528,7 +535,7 @@ def _related_demoted_audit_rows(discovery: dict) -> list[dict[str, Any]]:
 def _merge_discovery_metrics(target: dict[str, Any], discovery: dict[str, Any]) -> None:
     """Aggregate engine-level fetch/enrichment counters for the run report."""
     metrics = discovery.get("metrics") or {}
-    for key in ("name_derived_homepage_only", "enrichment_attempted", "enrichment_failed"):
+    for key in ("name_derived_homepage_only", "enrichment_attempted", "enrichment_failed", *SEED_RUN_COUNTER_KEYS):
         target[key] = int(target.get(key) or 0) + int(metrics.get(key) or 0)
     demotion_totals = target.setdefault("failed_to_not_available_by_reason", Counter())
     for reason, count in (metrics.get("failed_to_not_available_by_reason") or {}).items():
@@ -1844,6 +1851,7 @@ def main() -> None:
         "name_derived_homepage_only": 0,
         "enrichment_attempted": 0,
         "enrichment_failed": 0,
+        **{key: 0 for key in SEED_RUN_COUNTER_KEYS},
         "failed_to_not_available_by_reason": Counter(),
         "requests_by_source": Counter(),
         "candidate_counts_by_source": Counter(),
@@ -1911,6 +1919,7 @@ def main() -> None:
             "candidates": int(seed_stats.get("candidates") or 0),
             "verified": 0,
             "published": 0,
+            **{key: 0 for key in SEED_RUN_COUNTER_KEYS},
             "accepted_by_source": {},
             "fetch_errors": int(bool(seed_stats.get("error"))),
             "error": seed_stats.get("error"),
@@ -2552,6 +2561,8 @@ def main() -> None:
             stats["candidates"] = measured["candidates"]
             stats["verified"] = measured["verified"]
             stats["published"] = measured["published"]
+    for key in SEED_RUN_COUNTER_KEYS:
+        t7_source_stats["candidate_seed_file"][key] = int(discovery_fetch_metrics.get(key) or 0)
     t7_source_stats["candidate_seed_file"]["accepted_by_source"] = _accepted_seed_source_counts(ordered_profiles)
     registry_live_failures = [
         {"organisation_number": profile.get("organisation_number"), "status": (profile.get("evidence", {}).get("registry_live") or {}).get("status"), "note": (profile.get("evidence", {}).get("registry_live") or {}).get("note")}
@@ -2678,6 +2689,7 @@ def main() -> None:
         "name_derived_homepage_only": discovery_fetch_metrics["name_derived_homepage_only"],
         "enrichment_attempted": discovery_fetch_metrics["enrichment_attempted"],
         "enrichment_failed": discovery_fetch_metrics["enrichment_failed"],
+        **{key: int(discovery_fetch_metrics.get(key) or 0) for key in SEED_RUN_COUNTER_KEYS},
         "failed_to_not_available_by_reason": dict(discovery_fetch_metrics["failed_to_not_available_by_reason"]),
         "mean_requests_per_candidate_by_source": mean_requests_by_source,
         "requests_by_source": dict(discovery_fetch_metrics["requests_by_source"]),
