@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -50,16 +51,19 @@ def _page(url: str, text: str) -> dict:
     }
 
 
-def _site(url: str, *, org: str, secondary_org: str | None = None) -> dict:
+def _site(url: str, *, org: str, secondary_org: str | None = None, contact_details: bool = True) -> dict:
     homepage = (
         "Najoda AS tilbyr prosjektarbeid, rådgivning og drift for kunder i hele Norge. "
         "Kontakt oss for mer informasjon om tjenestene våre og åpningstidene våre."
     )
     pages = []
     if secondary_org is not None:
-        pages.append(_page("https://najoda.no/kontakt", f"Kontakt Najoda AS Org.nr {secondary_org}"))
+        contact = f"Kontakt Najoda AS Org.nr {secondary_org}"
     else:
-        pages.append(_page("https://najoda.no/kontakt", f"Kontakt Najoda AS Org.nr {org}"))
+        contact = f"Kontakt Najoda AS Org.nr {org}"
+    if contact_details:
+        contact += " Main Street 1 0123 Oslo post@najoda.no"
+    pages.append(_page("https://najoda.no/kontakt", contact))
     return {
         "status": "available",
         "source_url": url,
@@ -94,7 +98,7 @@ def test_seed_duplicate_of_name_domain_gets_seed_depth_and_publishes_contact_pro
         secondary_pages = int(kwargs.get("max_secondary_pages") or 0)
         calls.append((url, secondary_pages))
         if "najoda.no" in url:
-            return _site(url, org=ORG) if secondary_pages == 1 else {
+            return _site(url, org=ORG, contact_details=False) if secondary_pages == 1 else {
                 "status": "available",
                 "source_url": url,
                 "retrieved_at": "2026-11-04T00:00:00Z",
@@ -109,7 +113,7 @@ def test_seed_duplicate_of_name_domain_gets_seed_depth_and_publishes_contact_pro
     assert seed["seed_sources"] == ["crawl_orgnr"]
     assert candidates[-1]["domain"] == "najoda.no"
 
-    result = process_record(record, gate="g3", resolved_domains=_resolved(record), fetcher=fetcher)
+    result = process_record(record, gate="g4", resolved_domains=_resolved(record), fetcher=fetcher)
 
     assert _published_url(result) == "https://najoda.no/"
     evidence = result["website"]["evidence"]
@@ -119,6 +123,41 @@ def test_seed_duplicate_of_name_domain_gets_seed_depth_and_publishes_contact_pro
     assert evidence["quote"]["exact"].startswith("Najoda AS tilbyr")
     assert result["metrics"]["seeds_published"] == 1
     assert ("https://najoda.no/", 1) in calls
+
+def test_najoda_single_page_budget_prefers_contact_over_about() -> None:
+    homepage = b"<html><head><title>Najoda AS</title></head><body><a href='/om-oss'>Om oss</a><a href='/kontakt'>Kontakt</a></body></html>"
+    calls: list[str] = []
+
+    class Response:
+        headers = {"content-type": "text/html"}
+
+        def geturl(self) -> str:
+            return "https://najoda.no/"
+
+    @contextlib.contextmanager
+    def open_response(*_args: object, **_kwargs: object):
+        yield Response()
+
+    def secondary_page(url: str, **_kwargs: object):
+        calls.append(url)
+        text = "Kontakt Najoda AS Org.nr 929872827" if url.endswith("/kontakt") else "Om oss Najoda AS"
+        return _page(url, text), [], 2, 100, 1, None
+
+    with (
+        patch.object(website_module, "assert_public_url"),
+        patch.object(website_module, "_robots_policy", return_value=(True, [])),
+        patch.object(website_module, "_open_response", open_response),
+        patch.object(website_module, "_read_response", return_value=homepage),
+        patch.object(website_module, "_discover_sitemap_pages", return_value=([], 0, 0, [], [])),
+        patch.object(website_module, "_fetch_secondary_page", side_effect=secondary_page),
+    ):
+        website_module._fetch_website_once("https://najoda.no/", max_secondary_pages=1)
+        assert calls == ["https://najoda.no/kontakt"]
+        calls.clear()
+        with patch.dict(os.environ, {"SIGNALPOST_SECONDARY_PAGE_PRIORITY": "0"}, clear=False):
+            website_module._fetch_website_once("https://najoda.no/", max_secondary_pages=1)
+
+    assert calls == ["https://najoda.no/om-oss"]
 
 
 def test_registry_winner_keeps_seed_unfetched_and_publication_is_unchanged() -> None:
@@ -191,9 +230,12 @@ def test_secondary_page_claim_span_is_preserved_when_homepage_has_no_text() -> N
         patch.object(website_module, "_fetch_secondary_page", return_value=(secondary, [], 2, 100, 1, None)),
     ):
         result, _metrics = website_module._fetch_website_once("https://menova.no/", max_secondary_pages=1)
+        with patch.dict(os.environ, {"SIGNALPOST_SECONDARY_PAGE_QUOTES": "0"}, clear=False):
+            disabled, _disabled_metrics = website_module._fetch_website_once("https://menova.no/", max_secondary_pages=1)
 
     assert result["quote"]["exact"] == "MENOVA AS Org.nr 965102671"
     assert result["claim_span"] == result["quote"]["exact"]
+    assert disabled["quote"] is None
     contract = build_contract_sections(
         {"organisation_number": "965102671", "name": "MENOVA AS", "evidence": {"website": result}},
         run_id="s48-menova",

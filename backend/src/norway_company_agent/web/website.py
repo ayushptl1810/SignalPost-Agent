@@ -69,6 +69,11 @@ SITEMAP_PRIORITY_TERMS = (
     (2, "legal"), (2, "privacy"), (2, "personvern"), (2, "terms"), (2, "vilkar"), (2, "impressum"),
     (3, "team"), (3, "people"), (3, "services"), (3, "tjenester"),
 )
+SECONDARY_PAGE_PRIORITY_TERMS = (
+    (0, ("contact", "kontakt")),
+    (1, ("privacy", "personvern", "legal", "terms", "vilkar", "impressum")),
+    (2, ("about", "om-oss", "om_oss")),
+)
 # Candidate normalization runs in batch and should be deterministic/offline. The
 # bundled Public Suffix List snapshot is sufficient for this use and avoids a
 # hidden network request or a user-home cache write on every process start.
@@ -954,6 +959,21 @@ def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 5) -> list[
     return selected
 
 
+def _single_secondary_page_order(urls: list[str]) -> list[str]:
+    """Prefer bounded identity/contact pages when only one page can be fetched."""
+    if str(os.environ.get("SIGNALPOST_SECONDARY_PAGE_PRIORITY", "1")).strip() == "0":
+        return list(urls)
+
+    def rank(url: str) -> tuple[int, str]:
+        path = urllib.parse.urlparse(url).path.casefold()
+        for weight, terms in SECONDARY_PAGE_PRIORITY_TERMS:
+            if any(term in path for term in terms):
+                return weight, url
+        return 3, url
+
+    return sorted(urls, key=rank)
+
+
 def _bot_challenge_reason(html: str | bytes) -> str | None:
     """Recognize tiny stock bot pages before they can become site evidence."""
     soup = BeautifulSoup(html if isinstance(html, str) else html.decode("utf-8", errors="replace"), "lxml")
@@ -1245,7 +1265,10 @@ def _enrich_cached_homepage(
     latencies = list(sitemap_latencies)
     pages = list(value.get("pages") or [])
     known_pages = {str(page.get("url") or "") for page in pages if isinstance(page, dict)}
-    page_urls = list(dict.fromkeys([*(value.get("_priority_pages") or []), *sitemap_pages]))[:max(0, max_secondary_pages)]
+    page_candidates = list(dict.fromkeys([*(value.get("_priority_pages") or []), *sitemap_pages]))
+    if max_secondary_pages == 1:
+        page_candidates = _single_secondary_page_order(page_candidates)
+    page_urls = page_candidates[:max(0, max_secondary_pages)]
     homepage_domain = str(value.get("registered_domain") or _registered_domain(final_url))
     social = list(value.get("social_links") or [])
     for page_url in page_urls:
@@ -1438,7 +1461,10 @@ def _fetch_website_once(
         # enrichment can then fetch the same priority pages as a full crawl.
         homepage_pages = _priority_links(final_url, soup, limit=5)
         value["_priority_pages"] = list(homepage_pages)
-        page_urls = list(dict.fromkeys(homepage_pages + sitemap_pages))[:max(0, max_secondary_pages)]
+        page_candidates = list(dict.fromkeys(homepage_pages + sitemap_pages))
+        if max_secondary_pages == 1:
+            page_candidates = _single_secondary_page_order(page_candidates)
+        page_urls = page_candidates[:max(0, max_secondary_pages)]
         value["sitemap"] = {
             "declared": bool(declared_sitemaps),
             "documents_fetched": sitemap_requests,
@@ -1489,7 +1515,7 @@ def _fetch_website_once(
                 website_quote = quote_for(exact, text, text_view="extracted_v1")
                 if website_quote:
                     break
-        if website_quote is None:
+        if website_quote is None and str(os.environ.get("SIGNALPOST_SECONDARY_PAGE_QUOTES", "1")).strip() != "0":
             # A bounded secondary page can carry the only readable identity
             # text (for example a contact page on a JS-shell homepage). Keep
             # that verbatim span instead of emitting an available live record
