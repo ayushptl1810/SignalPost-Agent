@@ -31,7 +31,7 @@ from norway_company_agent.core.http import fetch_json  # noqa: E402
 from norway_company_agent.cache import CacheLookup, merge_cache_profile  # noqa: E402
 from norway_company_agent.core.identity import apply_website_identity_gate  # noqa: E402
 from norway_company_agent.discovery import discover_profile, enforce_domain_uniqueness  # noqa: E402
-from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, SEED_CANDIDATE_LIMIT, SEED_CANDIDATE_TIMEOUT, SEED_CANDIDATE_TOTAL, _failed_to_not_available_reason  # noqa: E402
+from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, SEED_CANDIDATE_LIMIT, SEED_CANDIDATE_TIMEOUT, SEED_CANDIDATE_TOTAL, SEED_REEVALUATION_TIMEOUT, SEED_REEVALUATION_TOTAL, _failed_to_not_available_reason  # noqa: E402
 from norway_company_agent.external.nav_jobs import FEED_SOURCE_URL, LIVE_DETAIL_TIMEOUT, MAX_LIVE_ADS_PER_COMPANY, NavFeedClient, collect as collect_nav_jobs, load_index  # noqa: E402
 from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file, load_wikidata_cache  # noqa: E402
 from norway_company_agent.registry.official import BRREG_ENTITY, fetch_official_modules  # noqa: E402
@@ -60,6 +60,8 @@ SEED_RUN_COUNTER_KEYS = (
     "seeds_consulted",
     "seeds_skipped_other_source_won",
     "seeds_published",
+    "seed_re_evaluations",
+    "seed_re_evaluation_published",
     "seed_fetch_errors",
     "seed_fetch_timeouts",
 )
@@ -2670,6 +2672,8 @@ def main() -> None:
             "seed_candidate_limit": SEED_CANDIDATE_LIMIT,
             "seed_candidate_timeout_seconds": SEED_CANDIDATE_TIMEOUT,
             "seed_candidate_total_seconds": SEED_CANDIDATE_TOTAL,
+            "seed_reevaluation_timeout_seconds": SEED_REEVALUATION_TIMEOUT,
+            "seed_reevaluation_total_seconds": SEED_REEVALUATION_TOTAL,
         },
         "g4_name_postcode": {
             "enabled": bool(args.allow_name_postcode),

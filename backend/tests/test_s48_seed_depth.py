@@ -108,8 +108,9 @@ def test_seed_duplicate_of_name_domain_gets_seed_depth_and_publishes_contact_pro
         return {"status": "failed", "source_url": url}, {"requests": 1, "bytes": 0, "failure_kind": "connect"}
 
     candidates = candidate_domains(record)
-    seed = next(item for item in candidates if item["domain"] == "najoda.no")
-    assert seed["source"] == "candidate_seed_file"
+    name = next(item for item in candidates if item["domain"] == "najoda.no" and item["source"] == "name_derived_no")
+    seed = next(item for item in candidates if item["domain"] == "najoda.no" and item["source"] == "candidate_seed_file")
+    assert name["source"] == "name_derived_no"
     assert seed["seed_sources"] == ["crawl_orgnr"]
     assert candidates[-1]["domain"] == "najoda.no"
 
@@ -179,7 +180,8 @@ def test_registry_winner_keeps_seed_unfetched_and_publication_is_unchanged() -> 
     assert seeded_result["claims"] == baseline_result["claims"]
     assert seeded_result["states"] == baseline_result["states"]
     assert seeded_result["website"] == baseline_result["website"]
-    assert "https://najoda.no/" not in seeded_calls
+    seed_candidates = [item for item in seeded_result["candidates"] if item["source"] == "candidate_seed_file"]
+    assert seed_candidates and all(not item.get("fetch_attempted") for item in seed_candidates)
     assert seeded_result["metrics"]["seeds_skipped_other_source_won"] == 1
 
 

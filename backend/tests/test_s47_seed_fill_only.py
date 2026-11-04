@@ -204,6 +204,7 @@ def test_compare_runs_reports_identity_and_returns_nonzero_for_website_regressio
         "before": ["https://old.example/"],
         "after": ["https://new.example/"],
     }]
+    assert report["official_website_regression_counts"] == {"lost": 0, "changed": 1}
     assert report["newly_published_websites"] == [{
         "organisation_number": "923609025",
         "url": "https://filled.example/",
@@ -219,7 +220,10 @@ def test_compare_runs_reports_identity_and_returns_nonzero_for_website_regressio
         with pytest.raises(SystemExit) as raised:
             compare_main()
     assert raised.value.code == 1
-    assert "923609016" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "923609016" in captured.out
+    assert "official_website changed: 1" in captured.err
+    assert "official_website lost: 0" in captured.err
 
 
 def test_seed_run_report_counters_aggregate_from_discovery_metrics() -> None:

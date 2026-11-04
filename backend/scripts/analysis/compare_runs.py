@@ -169,6 +169,10 @@ def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, A
                 "before": before_urls,
                 "after": after_urls,
             })
+    official_website_regression_counts = {
+        kind: sum(1 for item in official_website_regressions if item["kind"] == kind)
+        for kind in ("lost", "changed")
+    }
     newly_published.sort(key=lambda item: (item["family"], item["organisation_number"], item["url"]))
     newly_published_websites.sort(key=lambda item: (item["organisation_number"], item["url"]))
     return {
@@ -178,6 +182,7 @@ def compare_runs(before_path: str | Path, after_path: str | Path) -> dict[str, A
         "newly_published": newly_published,
         "newly_published_websites": newly_published_websites,
         "official_website_regressions": official_website_regressions,
+        "official_website_regression_counts": official_website_regression_counts,
     }
 
 
@@ -193,6 +198,11 @@ def main() -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    for kind in ("lost", "changed"):
+        print(
+            f"official_website {kind}: {report['official_website_regression_counts'][kind]}",
+            file=sys.stderr,
+        )
     if report["official_website_regressions"]:
         print("official_website changed/lost for organisations:", file=sys.stderr)
         for item in report["official_website_regressions"]:
