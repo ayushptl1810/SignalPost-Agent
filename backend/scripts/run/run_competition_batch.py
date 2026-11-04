@@ -31,7 +31,7 @@ from norway_company_agent.core.http import fetch_json  # noqa: E402
 from norway_company_agent.cache import CacheLookup, merge_cache_profile  # noqa: E402
 from norway_company_agent.core.identity import apply_website_identity_gate  # noqa: E402
 from norway_company_agent.discovery import discover_profile, enforce_domain_uniqueness  # noqa: E402
-from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, _failed_to_not_available_reason  # noqa: E402
+from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, SEED_CANDIDATE_LIMIT, SEED_CANDIDATE_TIMEOUT, SEED_CANDIDATE_TOTAL, _failed_to_not_available_reason  # noqa: E402
 from norway_company_agent.external.nav_jobs import FEED_SOURCE_URL, LIVE_DETAIL_TIMEOUT, MAX_LIVE_ADS_PER_COMPANY, NavFeedClient, collect as collect_nav_jobs, load_index  # noqa: E402
 from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file, load_wikidata_cache  # noqa: E402
 from norway_company_agent.registry.official import BRREG_ENTITY, fetch_official_modules  # noqa: E402
@@ -60,6 +60,21 @@ SECOND_CHANCE_NAME_LIMIT = 3
 
 def _is_name_derived_source(source: Any) -> bool:
     return str(source or "").startswith("name_derived") or str(source or "") == "name_variant"
+
+
+def _accepted_seed_source_counts(profiles: list[dict[str, Any]]) -> dict[str, int]:
+    """Count seed tags that remain published after post-discovery uniqueness."""
+    counts: Counter[str] = Counter()
+    for profile in profiles:
+        if ((profile.get("evidence") or {}).get("website") or {}).get("status") != "available":
+            continue
+        for candidate in (profile.get("discovery") or {}).get("candidates") or []:
+            if not isinstance(candidate, dict) or candidate.get("source") != "candidate_seed_file" or candidate.get("state") != "available":
+                continue
+            tags = [str(tag) for tag in candidate.get("seed_sources") or [] if str(tag)] or ["unknown"]
+            for tag in tags:
+                counts[tag] += 1
+    return dict(sorted(counts.items()))
 
 
 def resolve_run_budget(flag_value: float | None, env_value: str | None) -> tuple[float | None, str]:
@@ -1845,7 +1860,11 @@ def main() -> None:
     else:
         wikidata_stats = {"enabled": False, "requested": len(organisation_inputs), "chunks": 0, "candidates": 0, "error": "discovery_off_or_website_module_disabled"}
     seed_path = os.environ.get(CANDIDATE_SEED_ENV, "").strip() or None
-    seed_candidates, seed_stats = load_candidate_seed_file(seed_path) if args.discovery != "off" and "website" in requested_modules else ({}, {"enabled": False, "path": seed_path, "organisations": 0, "candidates": 0, "rejected": 0, "error": "discovery_off_or_website_module_disabled"})
+    if args.discovery != "off" and "website" in requested_modules:
+        seed_candidates, seed_stats = load_candidate_seed_file()
+    else:
+        seed_candidates, seed_stats = load_candidate_seed_file(None)
+        seed_stats.update({"path": seed_path, "error": "discovery_off_or_website_module_disabled"})
     operations["requests"] += int(wikidata_stats.get("chunks") or 0)
     for profile in profiles:
         org = str(profile.get("organisation_number"))
@@ -1876,13 +1895,23 @@ def main() -> None:
         "fagfolkguiden_sameas": {"requests": 0, "candidates": 0, "verified": 0, "published": 0, "fetch_errors": 0},
         "candidate_seed_file": {
             "enabled": bool(seed_stats.get("enabled")),
+            "default_enabled": bool(seed_stats.get("default_enabled")),
+            "default_path": seed_stats.get("default_path"),
             "path": seed_stats.get("path"),
+            "meta_path": seed_stats.get("meta_path"),
+            "meta": seed_stats.get("meta"),
+            "meta_error": seed_stats.get("meta_error"),
+            "input_sha256": seed_stats.get("input_sha256"),
+            "output_sha256": seed_stats.get("output_sha256"),
+            "input_built_at": seed_stats.get("input_built_at"),
+            "source_counts": dict(seed_stats.get("source_counts") or {}),
             "organisations": int(seed_stats.get("organisations") or 0),
             "rejected": int(seed_stats.get("rejected") or 0),
             "requests": 0,
             "candidates": int(seed_stats.get("candidates") or 0),
             "verified": 0,
             "published": 0,
+            "accepted_by_source": {},
             "fetch_errors": int(bool(seed_stats.get("error"))),
             "error": seed_stats.get("error"),
         },
@@ -2523,6 +2552,7 @@ def main() -> None:
             stats["candidates"] = measured["candidates"]
             stats["verified"] = measured["verified"]
             stats["published"] = measured["published"]
+    t7_source_stats["candidate_seed_file"]["accepted_by_source"] = _accepted_seed_source_counts(ordered_profiles)
     registry_live_failures = [
         {"organisation_number": profile.get("organisation_number"), "status": (profile.get("evidence", {}).get("registry_live") or {}).get("status"), "note": (profile.get("evidence", {}).get("registry_live") or {}).get("note")}
         for profile in ordered_profiles
@@ -2626,6 +2656,9 @@ def main() -> None:
             "name_derived_total_seconds": NAME_DERIVED_TOTAL,
             "registry_tier_timeout_seconds": REGISTRY_TIER_TIMEOUT,
             "registry_tier_total_seconds": REGISTRY_TIER_TOTAL,
+            "seed_candidate_limit": SEED_CANDIDATE_LIMIT,
+            "seed_candidate_timeout_seconds": SEED_CANDIDATE_TIMEOUT,
+            "seed_candidate_total_seconds": SEED_CANDIDATE_TOTAL,
         },
         "g4_name_postcode": {
             "enabled": bool(args.allow_name_postcode),

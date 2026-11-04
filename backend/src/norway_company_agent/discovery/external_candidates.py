@@ -18,12 +18,13 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..core.orgnumber import digits_only, is_valid_org_number
 from ..core.evidence_archive import quote_for
+from ..web.discovery import load_blocked_discovery_hosts
 from ..web.website import SAFE_OPENER, normalize_homepage, normalize_social_url, registered_domain
 
 WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"
@@ -32,9 +33,27 @@ WIKIDATA_WALL_CAP_SECONDS = 30.0
 WIKIDATA_CHUNK_SIZE = 200
 USER_AGENT = "SignalPost-Agent/1.0 (public company research; contact via Builderr)"
 CANDIDATE_SEED_ENV = "SIGNALPOST_CANDIDATE_SEEDS"
+CANDIDATE_SEED_FILENAME = "website-candidate-seeds.json.gz"
+CANDIDATE_SEED_META_FILENAME = "website-candidate-seeds.meta.json"
+DEFAULT_CANDIDATE_SEED_PATH = Path(__file__).resolve().parents[3] / "data" / CANDIDATE_SEED_FILENAME
+# The artifact and resolver are deliberately shipped behind this false default
+# until the owner's smoke/999 yield probe authorises a separate flip commit.
+CANDIDATE_SEEDS_DEFAULT_ENABLED = False
 WIKIDATA_CACHE_ENV = "SIGNALPOST_WIKIDATA_CACHE"
 WIKIDATA_CACHE_PATH = Path("data/wikidata-no-websites.tsv")
 WIKIDATA_CACHE_SOURCE = "wikidata_cache"
+
+SEED_SOURCE_PRIORITY = {
+    "crawl_orgnr": 0,
+    "commoncrawl": 0,
+    "crawl_phone_email": 1,
+    "crawl_signals": 2,
+    "subunit": 3,
+    "nav": 3,
+    "wikidata": 3,
+    "commoncrawl_domain": 4,
+}
+_SEED_PATH_UNSET = object()
 
 
 def _response_body(response: Any) -> bytes:
@@ -229,9 +248,85 @@ def load_wikidata_cache(
     return loaded, stats
 
 
+def candidate_seed_source_rank(source: str) -> int:
+    """Return the deterministic ordering rank for a Kilde source tag."""
+    value = str(source or "")
+    if value.startswith("osm_") or value.startswith("overture_"):
+        return 3
+    return SEED_SOURCE_PRIORITY.get(value, 5)
+
+
+def normalize_candidate_seed_entry(raw_value: Any) -> tuple[str | None, list[str]]:
+    """Normalize a legacy string or source-tagged seed entry exactly once."""
+    if isinstance(raw_value, dict):
+        value = raw_value.get("domain") or raw_value.get("url")
+        raw_sources = raw_value.get("sources")
+        raw_sources = [raw_sources] if isinstance(raw_sources, str) else raw_sources
+    else:
+        value = raw_value
+        raw_sources = []
+    normalized = normalize_homepage(str(value or ""))
+    if not normalized:
+        return None, []
+    try:
+        parsed = urllib.parse.urlparse(normalized)
+        domain = registered_domain(normalized)
+    except (TypeError, ValueError):
+        return None, []
+    if (
+        not parsed.hostname
+        or any(char.isspace() for char in parsed.hostname)
+        or parsed.username
+        or parsed.password
+        or not domain
+    ):
+        return None, []
+    sources = sorted(
+        {str(source).strip() for source in (raw_sources or []) if str(source).strip()},
+        key=lambda source: (candidate_seed_source_rank(source), source),
+    )
+    return normalized, sources
+
+
+def candidate_seed_is_blocked(normalized: str, blocked_hosts: set[str] | None = None) -> bool:
+    """Apply the repository discovery blocklist to a normalized seed URL."""
+    blocked = blocked_hosts if blocked_hosts is not None else load_blocked_discovery_hosts()
+    parsed = urllib.parse.urlparse(normalized)
+    host = (parsed.hostname or "").casefold().removeprefix("www.")
+    domain = registered_domain(normalized)
+    return host in blocked or domain in blocked
+
+
+def _candidate_seed_meta_path(path: str | Path) -> Path:
+    location = Path(path)
+    name = location.name
+    if name.endswith(".json.gz"):
+        name = name[:-len(".json.gz")]
+    return location.with_name(name + ".meta.json")
+
+
+def _empty_candidate_seed_stats(*, default_path: Path, default_enabled: bool) -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "default_enabled": default_enabled,
+        "default_path": str(default_path),
+        "path": None,
+        "meta_path": None,
+        "meta": None,
+        "input_sha256": None,
+        "output_sha256": None,
+        "input_built_at": None,
+        "organisations": 0,
+        "candidates": 0,
+        "rejected": 0,
+        "source_counts": {},
+        "error": None,
+    }
+
+
 def load_candidate_seed_file(
-    path: str | Path | None,
-) -> tuple[dict[str, list[dict[str, str]]], dict[str, Any]]:
+    path: str | Path | None | object = _SEED_PATH_UNSET,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     """Load an optional org-number keyed candidate file without fetching it.
 
     The file is deliberately only a nomination source.  The discovery engine
@@ -241,25 +336,59 @@ def load_candidate_seed_file(
 
     Format::
 
-        {"923609016": ["https://company.example/", "company.example"]}
+        {"923609016": [{"domain": "https://company.example/", "sources": ["crawl_orgnr"]}]}
 
-    Values may also be a single string for a one-domain entry.  Invalid org
-    numbers and URLs are counted and ignored.
+    Legacy string values and a single string for a one-domain entry are also
+    accepted. Invalid org numbers, URLs, and blocklisted hosts are counted and
+    ignored. With no environment override, the declared default path is used
+    only when ``CANDIDATE_SEEDS_DEFAULT_ENABLED`` is true.
     """
-    location = str(path or "").strip()
-    stats: dict[str, Any] = {
-        "enabled": bool(location),
-        "path": location or None,
-        "organisations": 0,
-        "candidates": 0,
-        "rejected": 0,
-        "error": None,
-    }
+    default_enabled = bool(CANDIDATE_SEEDS_DEFAULT_ENABLED)
+    if path is None:
+        # Preserve the historical explicit-disable result for callers that pass
+        # None when website discovery is not requested.
+        return {}, {"enabled": False, "path": None, "organisations": 0, "candidates": 0, "rejected": 0, "error": None}
+    stats = _empty_candidate_seed_stats(default_path=DEFAULT_CANDIDATE_SEED_PATH, default_enabled=default_enabled)
+    if path is _SEED_PATH_UNSET:
+        env_value = os.environ.get(CANDIDATE_SEED_ENV)
+        if env_value is None:
+            location = str(DEFAULT_CANDIDATE_SEED_PATH) if default_enabled else ""
+        else:
+            location = env_value.strip()
+            if not location or location == "0":
+                stats["error"] = "disabled"
+                return {}, stats
+    else:
+        location = str(path or "").strip()
+        if not location or location == "0":
+            return {}, stats
+    stats["enabled"] = bool(location)
+    stats["path"] = location or None
     if not location:
         return {}, stats
 
+    location_path = Path(location)
+    stats["meta_path"] = str(_candidate_seed_meta_path(location_path))
     try:
-        with gzip.open(Path(location), "rt", encoding="utf-8") as handle:
+        raw_bytes = location_path.read_bytes()
+        stats["output_sha256"] = hashlib.sha256(raw_bytes).hexdigest()
+        meta_path = _candidate_seed_meta_path(location_path)
+        if meta_path.exists():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                stats["meta"] = meta
+                stats["input_sha256"] = meta.get("input_sha256")
+                stats["input_built_at"] = meta.get("input_built_at")
+                stats["source_counts"] = dict(meta.get("source_counts") or {})
+            else:
+                stats["meta_error"] = "invalid_top_level"
+        else:
+            stats["meta_error"] = "FileNotFoundError"
+    except Exception as exc:  # noqa: BLE001 - metadata is descriptive and fail-open
+        stats["meta_error"] = type(exc).__name__
+
+    try:
+        with gzip.open(location_path, "rt", encoding="utf-8") as handle:
             payload = json.load(handle)
     except Exception as exc:  # noqa: BLE001 - optional source must fail open
         stats["error"] = type(exc).__name__
@@ -269,7 +398,8 @@ def load_candidate_seed_file(
         stats["error"] = "invalid_top_level"
         return {}, stats
 
-    loaded: dict[str, list[dict[str, str]]] = {}
+    loaded: dict[str, list[dict[str, Any]]] = {}
+    blocked_hosts = load_blocked_discovery_hosts()
     for raw_org, raw_values in payload.items():
         org = digits_only(raw_org)
         if not is_valid_org_number(org):
@@ -279,29 +409,37 @@ def load_candidate_seed_file(
         if not isinstance(values, list):
             stats["rejected"] += 1
             continue
-        found: list[dict[str, str]] = []
-        seen: set[str] = set()
+        found: list[dict[str, Any]] = []
+        seen: dict[str, dict[str, Any]] = {}
         for raw_value in values:
-            normalized = normalize_homepage(str(raw_value or ""))
-            parsed = urllib.parse.urlparse(normalized or "")
-            valid = bool(
-                normalized
-                and parsed.hostname
-                and not any(char.isspace() for char in parsed.hostname)
-                and not parsed.username
-                and not parsed.password
-                and bool(registered_domain(normalized))
-            )
-            if not valid or normalized in seen:
-                if raw_value and not valid:
+            normalized, sources = normalize_candidate_seed_entry(raw_value)
+            valid = bool(normalized) and not candidate_seed_is_blocked(normalized, blocked_hosts)
+            if not valid:
+                if raw_value:
                     stats["rejected"] += 1
                 continue
-            seen.add(normalized)
-            found.append({"url": normalized, "source": "candidate_seed_file"})
+            if normalized in seen:
+                existing = seen[normalized]
+                existing_sources = set(existing.get("seed_sources") or [])
+                existing_sources.update(sources)
+                if existing_sources:
+                    existing["seed_sources"] = sorted(existing_sources, key=lambda source: (candidate_seed_source_rank(source), source))
+                continue
+            candidate: dict[str, Any] = {"url": normalized, "source": "candidate_seed_file"}
+            if sources:
+                candidate["seed_sources"] = sources
+            seen[normalized] = candidate
+            found.append(candidate)
         if found:
             loaded[org] = found
             stats["organisations"] += 1
             stats["candidates"] += len(found)
+    source_counts: Counter[str] = Counter()
+    for candidates in loaded.values():
+        for candidate in candidates:
+            for source in candidate.get("seed_sources") or []:
+                source_counts[str(source)] += 1
+    stats["source_counts"] = dict(sorted(source_counts.items()))
     return loaded, stats
 
 

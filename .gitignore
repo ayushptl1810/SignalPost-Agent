@@ -12,6 +12,9 @@ out/
 !/backend/data/universe-metadata.json
 !/backend/data/nav-employer-index.jsonl
 !/backend/data/nav-employer-index.jsonl.meta.json
+!/backend/data/website-candidate-seeds.json.gz
+!/backend/data/website-candidate-seeds.meta.json
+!/backend/data/website-candidate-seeds.LICENSE.md
 .env
 graphify-out/
 node_modules/

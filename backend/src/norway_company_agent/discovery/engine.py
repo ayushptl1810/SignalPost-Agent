@@ -49,8 +49,12 @@ def candidate_domains(
     """Return registry/NAV/name candidates in strongest-first order."""
     found: list[dict[str, str]] = []
     seen: set[str] = set()
+    seed_candidates_added = 0
 
     def add(value: Any, source: str, related_only: bool = False, metadata: dict[str, Any] | None = None) -> None:
+        nonlocal seed_candidates_added
+        if source == "candidate_seed_file" and seed_candidates_added >= SEED_CANDIDATE_LIMIT:
+            return
         normalized = normalize_homepage(str(value or ""))
         if not normalized:
             return
@@ -61,14 +65,20 @@ def candidate_domains(
                 if existing and metadata.get("wikidata_social_links"):
                     existing["wikidata_social_links"] = metadata["wikidata_social_links"]
                     existing["wikidata_proof"] = metadata.get("wikidata_proof")
+                if existing and metadata.get("seed_sources") and existing.get("source") == "candidate_seed_file":
+                    merged = set(existing.get("seed_sources") or [])
+                    merged.update(metadata["seed_sources"])
+                    existing["seed_sources"] = sorted(merged)
             return
         seen.add(domain)
         candidate = {"url": normalized, "domain": domain, "source": source, "related_only": str(related_only).lower()}
         if metadata:
-            for key in ("part_of_name", "wikidata_social_links", "wikidata_proof"):
+            for key in ("part_of_name", "wikidata_social_links", "wikidata_proof", "seed_sources"):
                 if metadata.get(key):
                     candidate[key] = metadata[key]
         found.append(candidate)
+        if source == "candidate_seed_file":
+            seed_candidates_added += 1
 
     raw = record.get("raw") if isinstance(record.get("raw"), dict) else {}
     add(record.get("website") or raw.get("hjemmeside") or raw.get("Hjemmeside"), "registry_website")
@@ -99,6 +109,7 @@ def candidate_domains(
                 metadata={
                     "wikidata_social_links": item.get("wikidata_social_links"),
                     "wikidata_proof": item.get("wikidata_proof"),
+                    "seed_sources": item.get("seed_sources"),
                 },
             )
     name_refinements = name_candidate_refinements_enabled()
@@ -301,6 +312,13 @@ NAME_DERIVED_TIMEOUT = 10.0
 NAME_DERIVED_TOTAL = 9.0
 REGISTRY_TIER_TIMEOUT = 15.0
 REGISTRY_TIER_TOTAL = 25.0
+SEED_CANDIDATE_TIMEOUT = 10.0
+SEED_CANDIDATE_TOTAL = 9.0
+SEED_CANDIDATE_LIMIT = 3
+
+
+def _is_seed_candidate(candidate: dict[str, Any]) -> bool:
+    return str(candidate.get("source") or "") == "candidate_seed_file"
 
 
 def _call_fetcher(
@@ -416,6 +434,9 @@ def process_record(
     name_derived_homepage_only = 0
     enrichment_attempted = 0
     enrichment_failed = 0
+    seed_phase_started: float | None = None
+    seed_budget_exhausted = False
+    seed_candidates_skipped = 0
     for candidate in candidates:
         source_yield_detail.setdefault(candidate["source"], Counter())["candidates"] += 1
         source_generated_counts[candidate["source"]] += 1
@@ -428,6 +449,7 @@ def process_record(
         for candidate in candidates
         if candidate.get("related_only") != "true" and usable_candidate_url(candidate, resolved_domains) is not None
     ]
+    seed_candidates_present = any(_is_seed_candidate(candidate) for candidate in fetch_candidates)
     # Both tiers are submitted up front. Evaluation below still follows source strength
     # order, while the per-company in-flight cap bounds load independently of CPU count.
     # Strong registry/NAV candidates are first in candidate_domains().
@@ -442,9 +464,12 @@ def process_record(
             url = candidate["url"]
             if url in futures:
                 continue
-            if candidate.get("source") == "name_variant":
+            if candidate.get("source") == "name_variant" or _is_seed_candidate(candidate) or (seed_candidates_present and str(candidate.get("source") or "").startswith("name_derived")):
                 # Variants are submitted only after the primary name slug has
-                # been observed not to load a live page.
+                # been observed not to load a live page. Seed candidates also
+                # wait until stronger registry and Wikidata candidates have
+                # had their chance, so neither seeds nor name guesses can
+                # occupy the in-flight pool ahead of the seed phase.
                 continue
             tier_name_derived = str(candidate["source"]).startswith("name_derived") or candidate.get("source") == "name_variant"
             tier_timeout = min(timeout, NAME_DERIVED_TIMEOUT) if tier_name_derived else min(timeout, REGISTRY_TIER_TIMEOUT)
@@ -487,26 +512,71 @@ def process_record(
                         "first_party": {"publishable": False, "status": "not_checked"},
                     })
                     continue
+            is_seed = _is_seed_candidate(candidate)
+            if is_seed:
+                if seed_phase_started is None:
+                    seed_phase_started = time.monotonic()
+                if time.monotonic() - seed_phase_started >= SEED_CANDIDATE_TOTAL:
+                    seed_budget_exhausted = True
+                    seed_candidates_skipped += 1
+                    candidate_results.append({
+                        "source": candidate["source"],
+                        "domain": candidate["domain"],
+                        "requested_url": candidate["url"],
+                        "website_status": "not_available",
+                        "state": "not_available",
+                        "block_reason": "seed_sub_budget_exhausted",
+                        "fetch_attempted": False,
+                        "seed_sources": candidate.get("seed_sources") or [],
+                    })
+                    continue
             chosen_url = usable_candidate_url(candidate, resolved_domains)
             if chosen_url is None:
                 resolution = _candidate_resolution_info(candidate, resolved_domains) or {}
-                candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "website_status": "failed", "state": "not_available", "failure_kind": resolution.get("failure_kind") or "resolution", "failure_class": resolution.get("failure_class") or "permanent", "identity": None, "first_party": {"publishable": False, "status": "not_checked"}})
+                candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "website_status": "failed", "state": "not_available", "failure_kind": resolution.get("failure_kind") or "resolution", "failure_class": resolution.get("failure_class") or "permanent", "identity": None, "first_party": {"publishable": False, "status": "not_checked"}, "seed_sources": candidate.get("seed_sources") or []})
                 continue
             source_candidate_counts[candidate["source"]] += 1
             url = candidate["url"]
             if url not in futures and fetch_pool is not None:
                 tier_name_derived = str(candidate["source"]).startswith("name_derived") or candidate.get("source") == "name_variant"
-                tier_timeout = min(timeout, NAME_DERIVED_TIMEOUT) if tier_name_derived else min(timeout, REGISTRY_TIER_TIMEOUT)
+                tier_timeout = (
+                    min(timeout, SEED_CANDIDATE_TIMEOUT)
+                    if is_seed
+                    else min(timeout, NAME_DERIVED_TIMEOUT)
+                    if tier_name_derived
+                    else min(timeout, REGISTRY_TIER_TIMEOUT)
+                )
+                seed_remaining = SEED_CANDIDATE_TOTAL - (time.monotonic() - (seed_phase_started or time.monotonic())) if is_seed else None
+                if is_seed and (seed_remaining is None or seed_remaining <= 0):
+                    seed_budget_exhausted = True
+                    seed_candidates_skipped += 1
+                    candidate_results.append({
+                        "source": candidate["source"],
+                        "domain": candidate["domain"],
+                        "requested_url": candidate["url"],
+                        "website_status": "not_available",
+                        "state": "not_available",
+                        "block_reason": "seed_sub_budget_exhausted",
+                        "fetch_attempted": False,
+                        "seed_sources": candidate.get("seed_sources") or [],
+                    })
+                    continue
                 futures[url] = fetch_pool.submit(
                     fetch_with_http_fallback,
                     fetcher,
                     url,
                     timeout=tier_timeout,
                     request_policy=request_policy,
-                    max_secondary_pages=0 if tier_name_derived else 1,
-                    max_total_seconds=NAME_DERIVED_TOTAL if tier_name_derived else 8.0,
+                    max_secondary_pages=0 if tier_name_derived or is_seed else 1,
+                    max_total_seconds=max(0.1, min(seed_remaining, 8.0)) if is_seed and seed_remaining is not None else NAME_DERIVED_TOTAL if tier_name_derived else 8.0,
                 )
-                future_deadlines[url] = None if tier_name_derived else time.monotonic() + (REGISTRY_TIER_TOTAL if not tier_name_derived else NAME_DERIVED_TOTAL)
+                future_deadlines[url] = (
+                    (seed_phase_started or time.monotonic()) + SEED_CANDIDATE_TOTAL
+                    if is_seed
+                    else None
+                    if tier_name_derived
+                    else time.monotonic() + REGISTRY_TIER_TOTAL
+                )
             if url not in prefetched:
                 future = futures.get(url)
                 wait_until = future_deadlines.get(url)
@@ -517,7 +587,11 @@ def process_record(
                 try:
                     prefetched[url] = future.result(timeout=max(0.0, wait_until - time.monotonic())) if future is not None else ({"status": "failed", "note": "candidate was not submitted"}, {"requests": 0, "bytes": 0, "failure_kind": "timeout"})
                 except FutureTimeout:
-                    if not (str(candidate.get("source") or "").startswith("name_derived") or candidate.get("source") == "name_variant"):
+                    if is_seed:
+                        seed_budget_exhausted = True
+                        if max_seconds is not None and time.monotonic() >= started + max_seconds:
+                            deadline_hit = True
+                    elif not (str(candidate.get("source") or "").startswith("name_derived") or candidate.get("source") == "name_variant"):
                         deadline_hit = True
                     if future is not None:
                         future.cancel()
@@ -599,7 +673,7 @@ def process_record(
                     "rule": None,
                     "reasons": [*(g4_assessment.get("reasons") or []), "part-of-name domain lacks full legal-name or registry phone/email proof"],
                 }
-            candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "final_url": (identity.get("value") or {}).get("final_url") or identity.get("source_url"), "page_title": (identity.get("value") or {}).get("title"), "website_status": identity.get("status"), "status_code": metrics.get("status_code"), "block_reason": identity.get("note") if identity.get("status") == "blocked" else None, "failure_kind": metrics.get("failure_kind"), "failure_class": failure_class, "homepage_timed_out": bool(metrics.get("homepage_timed_out")), "fetch_attempted": True, "fetch_outcome": classify_company_site_fetch(evidence, metrics), "fetch_mode": "homepage_only" if name_derived else "full", "identity": (identity.get("value") or {}).get("identity_assessment"), "first_party": assessment, "g4": g4_assessment, "would_publish_name_postcode": bool(g4_assessment.get("would_publish_name_postcode")), "would_publish_registry_floor": bool(g4_assessment.get("would_publish_registry_floor")), "related_only": related, "part_of_name": bool(candidate.get("part_of_name")), "part_name_proof": part_name_proof, "wikidata_social_links": candidate.get("wikidata_social_links") or [], "wikidata_proof": candidate.get("wikidata_proof")})
+            candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "final_url": (identity.get("value") or {}).get("final_url") or identity.get("source_url"), "page_title": (identity.get("value") or {}).get("title"), "website_status": identity.get("status"), "status_code": metrics.get("status_code"), "block_reason": identity.get("note") if identity.get("status") == "blocked" else None, "failure_kind": metrics.get("failure_kind"), "failure_class": failure_class, "homepage_timed_out": bool(metrics.get("homepage_timed_out")), "fetch_attempted": True, "fetch_outcome": classify_company_site_fetch(evidence, metrics), "fetch_mode": "seed" if is_seed else "homepage_only" if name_derived else "full", "identity": (identity.get("value") or {}).get("identity_assessment"), "first_party": assessment, "g4": g4_assessment, "would_publish_name_postcode": bool(g4_assessment.get("would_publish_name_postcode")), "would_publish_registry_floor": bool(g4_assessment.get("would_publish_registry_floor")), "related_only": related, "part_of_name": bool(candidate.get("part_of_name")), "part_name_proof": part_name_proof, "wikidata_social_links": candidate.get("wikidata_social_links") or [], "wikidata_proof": candidate.get("wikidata_proof"), "seed_sources": candidate.get("seed_sources") or []})
             if identity.get("status") == "blocked":
                 state = "blocked"
             elif identity.get("status") in {"failed", "source_error"}:
@@ -676,7 +750,7 @@ def process_record(
         source: round(float(total) / max(1, source_candidate_counts[source]), 3)
         for source, total in sorted(source_request_totals.items())
     }
-    return {"cache_schema": CACHE_SCHEMA_VERSION, "organisation_number": org, "name": record.get("name"), "municipality": record.get("municipality"), "employees": record.get("employees"), "stratum": record_stratum, "built_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "candidate_domains": candidates, "candidates": candidate_results, "website": {"evidence": website_record, "identity_gate": gate_record, "first_party_gate": first_party} if website_record else {}, "website_g4": {"evidence": website_g4_record, "identity_gate": (website_g4_record or {}).get("value", {}).get("identity_assessment"), "first_party_gate": g4_gate_record} if website_g4_record else {}, "claims": claims, "states": {"official_website": website_state, "official_website_g4": website_g4_state, "social_profiles": social_state, "contact": contact_state, "nav_jobs": nav_state}, "nav_jobs": nav or {}, "source_retrieval_times": source_times, "metrics": {"requests": requests, "bytes": bytes_received, "elapsed_ms": int((time.monotonic() - started) * 1000), "name_derived_homepage_only": name_derived_homepage_only, "enrichment_attempted": enrichment_attempted, "enrichment_failed": enrichment_failed, "failed_to_not_available_by_reason": dict(failed_to_not_available_by_reason), "requests_by_source": dict(source_request_totals), "candidate_counts_by_source": dict(source_candidate_counts), "generated_candidate_counts_by_source": dict(source_generated_counts), "mean_requests_per_candidate_by_source": mean_requests, "site_fetch_attempts": site_fetch_attempts}, "source_yield": dict(source_yield), "source_yield_detail": {source: dict(counts) for source, counts in source_yield_detail.items()}}
+    return {"cache_schema": CACHE_SCHEMA_VERSION, "organisation_number": org, "name": record.get("name"), "municipality": record.get("municipality"), "employees": record.get("employees"), "stratum": record_stratum, "built_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "candidate_domains": candidates, "candidates": candidate_results, "website": {"evidence": website_record, "identity_gate": gate_record, "first_party_gate": first_party} if website_record else {}, "website_g4": {"evidence": website_g4_record, "identity_gate": (website_g4_record or {}).get("value", {}).get("identity_assessment"), "first_party_gate": g4_gate_record} if website_g4_record else {}, "claims": claims, "states": {"official_website": website_state, "official_website_g4": website_g4_state, "social_profiles": social_state, "contact": contact_state, "nav_jobs": nav_state}, "nav_jobs": nav or {}, "source_retrieval_times": source_times, "metrics": {"requests": requests, "bytes": bytes_received, "elapsed_ms": int((time.monotonic() - started) * 1000), "name_derived_homepage_only": name_derived_homepage_only, "enrichment_attempted": enrichment_attempted, "enrichment_failed": enrichment_failed, "failed_to_not_available_by_reason": dict(failed_to_not_available_by_reason), "requests_by_source": dict(source_request_totals), "candidate_counts_by_source": dict(source_candidate_counts), "generated_candidate_counts_by_source": dict(source_generated_counts), "mean_requests_per_candidate_by_source": mean_requests, "site_fetch_attempts": site_fetch_attempts, "seed_sub_budget_seconds": SEED_CANDIDATE_TOTAL, "seed_candidates_skipped": seed_candidates_skipped, "seed_budget_exhausted": seed_budget_exhausted}, "source_yield": dict(source_yield), "source_yield_detail": {source: dict(counts) for source, counts in source_yield_detail.items()}}
 
 
 def discover_profile(profile: dict[str, Any], *, gate: str = "g4", timeout: float = 12.0, request_policy: HostRequestPolicy | None = None, nav_index: dict[str, dict[str, Any]] | None = None, resolved_domains: dict[str, Any] | None = None, max_seconds: float | None = None, resolution_overrides: dict[str, Any] | None = None, allow_name_postcode: bool = True, allow_registry_floor: bool = True, include_name_variants: bool = False) -> dict[str, Any]:

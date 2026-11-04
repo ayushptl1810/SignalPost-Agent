@@ -1,0 +1,29 @@
+{
+  "capped_domains": 366,
+  "domain_count": 84597,
+  "input_built_at": "2026-10-13T10:40:19Z",
+  "input_domain_count": 84968,
+  "input_sha256": "3dd56e4192354ba2eef3b33512737d3aecaa4054cf77862178c27c84bda130cf",
+  "license_file": "data/website-candidate-seeds.LICENSE.md",
+  "max_domains_per_organisation": 3,
+  "organisation_count": 76510,
+  "output_sha256": "6ffd83ac58f0075f61137d4bff785987c2ecf87f3f6c15f1cb7aeead296219c6",
+  "rejected_counts": {
+    "blocklisted_domain": 5
+  },
+  "schema": 1,
+  "source_counts": {
+    "commoncrawl": 9408,
+    "commoncrawl_domain": 30759,
+    "crawl_orgnr": 26520,
+    "crawl_phone_email": 16714,
+    "crawl_signals": 43696,
+    "nav": 736,
+    "osm_orgnr": 580,
+    "osm_phone": 785,
+    "overture_email": 1769,
+    "overture_phone": 11959,
+    "subunit": 5140,
+    "wikidata": 1018
+  }
+}
