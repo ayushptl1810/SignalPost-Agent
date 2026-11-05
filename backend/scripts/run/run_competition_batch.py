@@ -35,7 +35,7 @@ from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DER
 from norway_company_agent.external.nav_jobs import FEED_SOURCE_URL, LIVE_DETAIL_TIMEOUT, MAX_LIVE_ADS_PER_COMPANY, NavFeedClient, collect as collect_nav_jobs, load_index  # noqa: E402
 from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file, load_wikidata_cache  # noqa: E402
 from norway_company_agent.registry.official import BRREG_ENTITY, fetch_official_modules  # noqa: E402
-from norway_company_agent.web.first_party import assess_first_party_ownership, shared_registry_phone_counts  # noqa: E402
+from norway_company_agent.web.first_party import assess_first_party_ownership, final_website_publish_gate, shared_registry_phone_counts  # noqa: E402
 from norway_company_agent.web.first_party import _name_postcode_domain_matches_legal_name, assess_g4_ownership  # noqa: E402
 from norway_company_agent.site_facts import attach_site_facts, enrich_site_facts  # noqa: E402
 from norway_company_agent.external.third_party_news import attach_third_party_news, collect_third_party_news, third_party_news_enabled  # noqa: E402
@@ -48,7 +48,7 @@ from scripts.demo.build_report import build_report_path  # noqa: E402
 PHASE_NAMES = ("discovery", "activity", "hiring", "brief", "dns", "fetch", "parse")
 DEFAULT_RUN_BUDGET_SECONDS = 1500.0
 _SIGNAL_RECEIVED = False
-TRANSIENT_RETRY_FAILURE_KINDS = frozenset({"timeout", "connect", "http_5xx"})
+TRANSIENT_RETRY_FAILURE_KINDS = frozenset({"timeout", "connect", "http_5xx", "nxdomain"})
 TRANSIENT_RETRY_SOURCES = frozenset({
     "registry_website",
     "registry_email_domain",
@@ -56,6 +56,7 @@ TRANSIENT_RETRY_SOURCES = frozenset({
     "wikidata_p856_cache",
 })
 TRANSIENT_RETRY_DELAY_SECONDS = 0.25
+DNS_BURST_RETRY_SOURCES = frozenset({"registry_website", "registry_email_domain", "candidate_seed_file"})
 SECOND_CHANCE_FAILURE_KINDS = TRANSIENT_RETRY_FAILURE_KINDS
 SECOND_CHANCE_STRONG_SOURCES = TRANSIENT_RETRY_SOURCES
 SECOND_CHANCE_RETRY_REASONS = ("registry_declared", "seed", "wikidata_cache")
@@ -295,6 +296,13 @@ def _failed_name_candidates(item: dict) -> list[dict]:
 
 def _transient_retry_failure_kind(candidate: dict) -> str | None:
     """Classify only the transient failures eligible for the second pass."""
+    source = str(candidate.get("source") or "")
+    try:
+        requests = int(candidate.get("requests") or 0)
+    except (TypeError, ValueError):
+        requests = 0
+    if source in DNS_BURST_RETRY_SOURCES and str(candidate.get("failure_kind") or "") == "resolution" and requests == 0 and candidate.get("fetch_attempted") is not True:
+        return "nxdomain"
     if candidate.get("failure_class") == "permanent":
         return None
     try:
@@ -2125,6 +2133,15 @@ def main() -> None:
                 first_party = assess_first_party_ownership(profile, gated, istat_gate=True) if gated.get("status") == "available" else {"publishable": False}
                 g4 = assess_g4_ownership(profile, gated, candidate_source="cache_reverification", g3_assessment=first_party, allow_name_postcode=args.allow_name_postcode, allow_registry_floor=args.allow_registry_floor) if args.discovery == "g4" else first_party
                 accepted = g4 if args.discovery == "g4" else first_party
+                final_publish_gate = final_website_publish_gate(
+                    profile,
+                    gated,
+                    candidate_source="cache_reverification",
+                    first_party=first_party,
+                    g4=g4,
+                )
+                if accepted.get("publishable") and not final_publish_gate.get("publishable"):
+                    accepted = {**accepted, "publishable": False, "final_publish_gate": final_publish_gate}
                 if accepted.get("publishable"):
                     cache_stats["reverified"] += 1
                     old_hash = cached_value.get("content_sha256") or cached_evidence.get("content_sha256")
@@ -2312,6 +2329,7 @@ def main() -> None:
         "delay_seconds": TRANSIENT_RETRY_DELAY_SECONDS,
         "attempted": 0,
         "transient_retries": 0,
+        "dns_retries": 0,
         "recovered": 0,
         "recovered_published": 0,
         "failure_kind_counts": {kind: 0 for kind in sorted(TRANSIENT_RETRY_FAILURE_KINDS)},
@@ -2343,6 +2361,11 @@ def main() -> None:
         if retry_orgs:
             second_chance["selected_by_reason"] = _second_chance_selection_reason_counts(state, retry_orgs, refreshed_name_hosts)
             second_chance["failure_kind_counts"] = _second_chance_failure_kind_counts(state, retry_orgs, refreshed_name_hosts)
+            second_chance["dns_retries"] = sum(
+                1
+                for org in retry_orgs
+                if any(_transient_retry_failure_kind(candidate) == "nxdomain" for candidate in _second_chance_retry_candidates(state[org], refreshed_name_hosts.get(org) or {}))
+            )
             retry_policy = HostRequestPolicy(min_interval=1.0, max_inflight=2)
 
             def _retry(org: str) -> tuple[str, dict, dict]:
@@ -2633,6 +2656,7 @@ def main() -> None:
     operations["p95_ms"] = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else None
     operations["website_failure_counts"] = dict(failure_counts)
     operations["transient_retries"] = int(second_chance.get("transient_retries") or 0)
+    operations["dns_retries"] = int(second_chance.get("dns_retries") or 0)
     operations["failed_to_not_available_by_reason"] = dict(discovery_fetch_metrics["failed_to_not_available_by_reason"])
     operations["website_failure_rate"] = round(sum(failure_counts.values()) / effective_expected_count, 4) if effective_expected_count else 0.0
     operations["cpu_count"] = max(1, os.cpu_count() or 1)
@@ -2702,6 +2726,7 @@ def main() -> None:
             "enabled": bool(second_chance.get("enabled")),
             "attempted": int(second_chance.get("attempted") or 0),
             "retries": int(second_chance.get("transient_retries") or 0),
+            "dns_retries": int(second_chance.get("dns_retries") or 0),
             "failure_kind_counts": dict(second_chance.get("failure_kind_counts") or {}),
         },
         "g4_name_postcode": {

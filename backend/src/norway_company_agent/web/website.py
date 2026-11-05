@@ -1335,6 +1335,11 @@ def _fetch_website_once(
         return evidence("website", "not_found", "registry_linked_company_website", "https://data.brreg.no/enhetsregisteret/api/enheter", note="No valid registry website URL"), {"requests": 0, "bytes": 0, "latencies_ms": []}
     if request_policy:
         cached = request_policy.cached_homepage(normalized)
+        cached_final = str((cached.get("value") or {}).get("final_url") or cached.get("source_url") or "") if cached else ""
+        # Discovery upgrades explicit http candidates to https.  Do not let a
+        # domain-keyed http cache entry hide a successful https response.
+        if cached is not None and normalized.startswith("https://") and cached_final.casefold().startswith("http://"):
+            cached = None
         if cached is not None:
             if max_secondary_pages > 0 and str((cached.get("value") or {}).get("fetch_mode") or "") == "homepage_only":
                 return _enrich_cached_homepage(

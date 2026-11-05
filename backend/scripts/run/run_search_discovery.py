@@ -40,7 +40,7 @@ from norway_company_agent.web.discovery import (  # noqa: E402
     choose_search_candidates,
     parse_serper_results,
 )
-from norway_company_agent.web.first_party import assess_first_party_ownership  # noqa: E402
+from norway_company_agent.web.first_party import assess_first_party_ownership, final_website_publish_gate  # noqa: E402
 from norway_company_agent.web.related import assess_related_entity  # noqa: E402
 from norway_company_agent.web.website import HostRequestPolicy, NetworkPreflightError, ResolutionFailureBreaker, _wall_timeout, fetch_website, network_preflight, normalize_homepage, registered_domain  # noqa: E402
 from norway_company_agent.search.pool import ProviderPool  # noqa: E402
@@ -652,9 +652,18 @@ def crawl_candidates(
         website_value["retrieval_classifier_assessment"] = retrieval
         website_value["classifier_assessment"] = classifier_assessment
         website_value["first_party_assessment"] = first_party_assessment
-        summaries.append(_candidate_summary(candidate, website, classifier_assessment, retrieval, first_party_assessment, related))
         assessment = gated["assessment"]
-        if assessment and assessment.get("publishable") and first_party_assessment.get("publishable") and website.get("status") == "available":
+        final_gate = final_website_publish_gate(
+            row,
+            website,
+            candidate_source=str(source),
+            first_party=first_party_assessment,
+            g4={},
+        )
+        summary = _candidate_summary(candidate, website, classifier_assessment, retrieval, first_party_assessment, related)
+        summary["final_publish_gate"] = final_gate
+        summaries.append(summary)
+        if assessment and assessment.get("publishable") and first_party_assessment.get("publishable") and final_gate.get("publishable") and website.get("status") == "available":
             verified_website = website
             counts["verified_sites"] += 1
             counts[f"verified_by_{source}"] += 1

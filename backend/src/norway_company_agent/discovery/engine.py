@@ -20,7 +20,7 @@ from ..web.candidates import (
     name_domain_variants,
     name_variant_slugs,
 )
-from ..web.first_party import assess_first_party_ownership, assess_g4_ownership, detect_related_only_site
+from ..web.first_party import assess_first_party_ownership, assess_g4_ownership, detect_related_only_site, final_website_publish_gate
 from ..web.website import HostRequestPolicy, classify_company_site_fetch, fetch_website, normalize_homepage, registered_domain, resolve_host
 
 FREE_EMAIL_DOMAINS = {"gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com", "proton.me", "online.no"}
@@ -32,6 +32,13 @@ STRONG_CANDIDATE_SOURCES = frozenset({
     "nav_employer_homepage",
     "nav_contact_email_domain",
 })
+HTTPS_PREFERENCE_ENV = "SIGNALPOST_HTTPS_PREFERENCE"
+
+
+def https_preference_enabled(env: dict[str, str] | None = None) -> bool:
+    """Prefer HTTPS for explicit HTTP candidates unless explicitly rolled back."""
+    values = env if env is not None else os.environ
+    return str(values.get(HTTPS_PREFERENCE_ENV, "1")).strip() != "0"
 
 
 def _email_domain(value: Any) -> str:
@@ -431,23 +438,34 @@ def fetch_with_http_fallback(
     max_secondary_pages: int = 1,
     max_total_seconds: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Fetch over https and, when the host resolves but https fails, retry plain http once.
+    """Prefer https deterministically and retry plain http once when needed.
 
     Many small Norwegian company sites still answer only on http (the starter pipeline
     normalised registry-listed sites that way); without this fallback they were lost.
     """
+    supplied_url = str(url or "")
+    upgraded_from_http = supplied_url.casefold().startswith("http://")
+    if upgraded_from_http and https_preference_enabled():
+        primary_url = "https://" + supplied_url[len("http://"):]
+        fallback_url = supplied_url
+    elif upgraded_from_http:
+        primary_url = supplied_url
+        fallback_url = ""
+    else:
+        primary_url = supplied_url
+        fallback_url = "http://" + supplied_url[len("https://"):] if supplied_url.casefold().startswith("https://") else ""
     evidence, metrics = _call_fetcher(
         fetcher,
-        url,
+        primary_url,
         timeout=timeout,
         request_policy=request_policy,
         max_secondary_pages=max_secondary_pages,
         max_total_seconds=max_total_seconds,
     )
-    if url.startswith("https://") and evidence.get("status") in {"failed", "source_error"} and metrics.get("failure_kind") != "resolution":
+    if fallback_url and evidence.get("status") in {"failed", "source_error"} and (metrics.get("failure_kind") != "resolution" or upgraded_from_http):
         fallback_evidence, fallback_metrics = _call_fetcher(
             fetcher,
-            "http://" + url[len("https://"):],
+            fallback_url,
             timeout=timeout,
             request_policy=request_policy,
             max_secondary_pages=max_secondary_pages,
@@ -651,7 +669,7 @@ def process_record(
             chosen_url = usable_candidate_url(candidate, resolved_domains)
             if chosen_url is None:
                 resolution = _candidate_resolution_info(candidate, resolved_domains) or {}
-                candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "website_status": "failed", "state": "not_available", "failure_kind": resolution.get("failure_kind") or "resolution", "failure_class": resolution.get("failure_class") or "permanent", "identity": None, "first_party": {"publishable": False, "status": "not_checked"}, "seed_sources": candidate.get("seed_sources") or []})
+                candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "website_status": "failed", "state": "not_available", "failure_kind": resolution.get("failure_kind") or "resolution", "failure_class": resolution.get("failure_class") or "permanent", "fetch_attempted": False, "requests": 0, "identity": None, "first_party": {"publishable": False, "status": "not_checked"}, "seed_sources": candidate.get("seed_sources") or []})
                 continue
             source_candidate_counts[candidate["source"]] += 1
             url = candidate["url"]
@@ -813,14 +831,21 @@ def process_record(
                     "rule": None,
                     "reasons": [*(g4_assessment.get("reasons") or []), "part-of-name domain lacks full legal-name or registry phone/email proof"],
                 }
-            candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "final_url": (identity.get("value") or {}).get("final_url") or identity.get("source_url"), "page_title": (identity.get("value") or {}).get("title"), "website_status": identity.get("status"), "status_code": metrics.get("status_code"), "block_reason": identity.get("note") if identity.get("status") == "blocked" else None, "failure_kind": metrics.get("failure_kind"), "failure_class": failure_class, "homepage_timed_out": bool(metrics.get("homepage_timed_out")), "fetch_attempted": True, "fetch_outcome": classify_company_site_fetch(evidence, metrics), "fetch_mode": "seed" if is_seed else "homepage_only" if name_derived else "full", "identity": _compact_candidate_diagnostic((identity.get("value") or {}).get("identity_assessment")), "first_party": _compact_candidate_diagnostic(assessment), "g4": _compact_candidate_diagnostic(g4_assessment), "would_publish_name_postcode": bool(g4_assessment.get("would_publish_name_postcode")), "would_publish_registry_floor": bool(g4_assessment.get("would_publish_registry_floor")), "related_only": related, "part_of_name": bool(candidate.get("part_of_name")), "part_name_proof": part_name_proof, "wikidata_social_links": candidate.get("wikidata_social_links") or [], "wikidata_proof": candidate.get("wikidata_proof"), "seed_sources": candidate.get("seed_sources") or []})
+            final_publish_gate = final_website_publish_gate(
+                profile,
+                identity,
+                candidate_source=candidate["source"],
+                first_party=assessment,
+                g4=g4_assessment,
+            )
+            candidate_results.append({"source": candidate["source"], "domain": candidate["domain"], "requested_url": candidate["url"], "final_url": (identity.get("value") or {}).get("final_url") or identity.get("source_url"), "page_title": (identity.get("value") or {}).get("title"), "website_status": identity.get("status"), "status_code": metrics.get("status_code"), "block_reason": identity.get("note") if identity.get("status") == "blocked" else None, "failure_kind": metrics.get("failure_kind"), "failure_class": failure_class, "homepage_timed_out": bool(metrics.get("homepage_timed_out")), "fetch_attempted": True, "requests": int(metrics.get("requests") or 0), "fetch_outcome": classify_company_site_fetch(evidence, metrics), "fetch_mode": "seed" if is_seed else "homepage_only" if name_derived else "full", "identity": _compact_candidate_diagnostic((identity.get("value") or {}).get("identity_assessment")), "first_party": _compact_candidate_diagnostic(assessment), "g4": _compact_candidate_diagnostic(g4_assessment), "final_publish_gate": _compact_candidate_diagnostic(final_publish_gate), "would_publish_name_postcode": bool(g4_assessment.get("would_publish_name_postcode")), "would_publish_registry_floor": bool(g4_assessment.get("would_publish_registry_floor")), "related_only": related, "part_of_name": bool(candidate.get("part_of_name")), "part_name_proof": part_name_proof, "wikidata_social_links": candidate.get("wikidata_social_links") or [], "wikidata_proof": candidate.get("wikidata_proof"), "seed_sources": candidate.get("seed_sources") or []})
             if identity.get("status") == "blocked":
                 state = "blocked"
             elif identity.get("status") in {"failed", "source_error"}:
                 state = "not_available" if failure_class == "permanent" else "failed"
             elif identity.get("status") in {"not_found", "not_available"}:
                 state = "not_available"
-            elif assessment.get("publishable"):
+            elif assessment.get("publishable") and final_publish_gate.get("publishable"):
                 state = "available"
                 detail["verified"] += 1
                 detail["published"] += 1
@@ -835,7 +860,7 @@ def process_record(
                 website_g4_record, g4_gate_record = identity, g4_assessment
                 candidate_results[-1]["state"] = state
                 break
-            elif g4_assessment.get("publishable"):
+            elif g4_assessment.get("publishable") and final_publish_gate.get("publishable"):
                 state = "available"
                 detail["verified"] += 1
                 detail["published"] += 1

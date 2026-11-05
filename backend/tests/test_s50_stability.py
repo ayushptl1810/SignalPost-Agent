@@ -44,15 +44,16 @@ def test_s50_transient_retry_selects_only_allowed_sources_and_failure_kinds() ->
 
     selected = _second_chance_retry_orgs(state)
 
-    assert selected == ["registry", "seed", "wikidata"]
+    assert selected == ["registry", "nxdomain", "seed", "wikidata"]
     assert _second_chance_selection_reason_counts(state, selected) == {
-        "registry_declared": 1,
+        "registry_declared": 2,
         "seed": 1,
         "wikidata_cache": 1,
     }
     assert _second_chance_failure_kind_counts(state, selected) == {
         "connect": 1,
         "http_5xx": 1,
+        "nxdomain": 1,
         "timeout": 1,
     }
 

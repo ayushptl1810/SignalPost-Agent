@@ -57,6 +57,8 @@ Useful flags and environment overrides:
 | — | `SIGNALPOST_PRECISION_GUARDS=0` | Emergency rollback for S50 foreign/group and corroboration vetoes; default is on |
 | — | `SIGNALPOST_RETRY_TRANSIENT=0` | Disable S50's one bounded post-pass retry for eligible transient registry/seed/Wikidata-cache failures |
 | — | `SIGNALPOST_CAREERS_ONE_HOP=0` | Disable S50's one same-host homepage careers-link fetch; default is on |
+| — | `SIGNALPOST_FINAL_PUBLISH_GATE=0` | Emergency rollback for S51's final foreign/group/corroboration website veto; default is on |
+| — | `SIGNALPOST_HTTPS_PREFERENCE=0` | Restore legacy HTTP-first ordering for explicit HTTP candidates; default is HTTPS-first |
 | — | `SIGNALPOST_EVIDENCE_ARCHIVE=0` | Disable local evidence-body archiving |
 | — | `SIGNALPOST_EVIDENCE_DIR=PATH` | Select the evidence archive directory |
 
@@ -66,7 +68,7 @@ Useful flags and environment overrides:
 | --- | --- | --- |
 | Brønnøysundregistrene / NAV | Registry identity, registered sites, subunits and verified jobs | Official or declared local snapshots; see the run report for hashes and freshness |
 | Wikidata P2333/P856 cache | Exact organisation-number candidate nomination | Optional declared CC0 cache; live identity proof is still required |
-| `data/website-candidate-seeds.json.gz` | Kilde-derived website candidate nomination only | Default-on S50 fill-only artifact; strong `crawl_orgnr`/`commoncrawl` seeds may fetch up to 3 identity pages, weak seeds remain homepage-only; derived database under ODbL with upstream/source terms in [`data/website-candidate-seeds.LICENSE.md`](data/website-candidate-seeds.LICENSE.md) |
+| `data/website-candidate-seeds.json.gz` | Kilde-derived website candidate nomination only | Default-on S50/S51 fill-only artifact; strong `crawl_orgnr`/`commoncrawl` seeds may fetch up to 3 identity pages, weak seeds remain homepage-only; the S51 final publish gate still applies; derived database under ODbL with upstream/source terms in [`data/website-candidate-seeds.LICENSE.md`](data/website-candidate-seeds.LICENSE.md) |
 | Company-controlled live pages | Published website, social, hiring and own-site activity evidence | Re-fetched under SSRF/robots/identity/domain-uniqueness gates with dated URL, hash and quote |
 
 The S47/S49 artifact is not evidence and does not bypass any gate. Seeds are

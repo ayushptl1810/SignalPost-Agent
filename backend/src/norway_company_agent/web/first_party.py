@@ -78,6 +78,7 @@ HOUSING_COOP_MARKERS = frozenset({"sameie", "sameiet", "borettslag", "boligbygge
 # emergency rollback for a live planner run; the guarded path remains the
 # default and all hard identity/SSRF/robots gates stay in force.
 PRECISION_GUARDS_ENV = "SIGNALPOST_PRECISION_GUARDS"
+FINAL_PUBLISH_GATE_ENV = "SIGNALPOST_FINAL_PUBLISH_GATE"
 FOREIGN_CC_TLDS = frozenset({
     "at", "be", "ch", "cz", "de", "dk", "es", "fi", "fr", "gb", "ie", "is", "it", "lu", "nl", "pl", "se", "uk",
 })
@@ -96,6 +97,12 @@ _tokens = fold_tokens
 def precision_guards_enabled(env: dict[str, str] | None = None) -> bool:
     values = env if env is not None else os.environ
     return str(values.get(PRECISION_GUARDS_ENV, "1")).strip() != "0"
+
+
+def final_publish_gate_enabled(env: dict[str, str] | None = None) -> bool:
+    """Keep the last publication veto enabled unless explicitly rolled back."""
+    values = env if env is not None else os.environ
+    return str(values.get(FINAL_PUBLISH_GATE_ENV, "1")).strip() != "0"
 
 
 def _first(*values: Any) -> str:
@@ -785,6 +792,69 @@ def _precision_guard(
         "language": language or None,
         "final_domain": final_domain,
         "corroboration": corroboration,
+        "reasons": reasons,
+    }
+
+
+def final_website_publish_gate(
+    profile: dict[str, Any],
+    website: dict[str, Any],
+    *,
+    candidate_source: str | None,
+    first_party: dict[str, Any] | None,
+    g4: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Apply the final additive website veto immediately before publication.
+
+    Candidate-source-specific discovery has already run by this point.  This
+    function is intentionally source-agnostic so registry, seed, cache, NAV,
+    Wikidata, search, and name-derived candidates receive the same last check.
+    It never turns an otherwise rejected candidate into a publication.
+    """
+    first_party = first_party or {}
+    g4 = g4 or {}
+    existing_publishable = bool(first_party.get("publishable") or g4.get("publishable"))
+    enabled = final_publish_gate_enabled()
+    value = website.get("value") or {}
+    identity = value.get("identity_assessment") or {}
+    text, _header = _page_text(website)
+    organisation_number = digits_only(profile.get("organisation_number"))
+    page_numbers = set(extract_org_numbers(text))
+    page_numbers.update(digits_only(number) for number in identity.get("page_organisation_numbers") or [] if digits_only(number))
+    own_org_number_on_page = bool(organisation_number and organisation_number in page_numbers)
+    first_party_signals = first_party.get("signals") or {}
+    g4_signals = g4.get("g4_signals") or {}
+    precision = _precision_corroboration(profile, website, text, first_party_signals)
+    proof = dict(precision.get("proof") or {})
+    registry_declared = g4_signals.get("registry_declared") or {}
+    registry_floor = g4_signals.get("registry_declared_floor") or {}
+    corroboration = {
+        "postcode": bool(proof.get("registry_postcode") or registry_declared.get("postcode_match") or registry_floor.get("postcode_match")),
+        "phone": bool(proof.get("registry_phone") or registry_declared.get("phone_match") or registry_floor.get("phone_match")),
+        "email": bool(proof.get("registry_email") or registry_declared.get("registry_email_domain_match") or registry_floor.get("registry_email_domain_match")),
+        "address": bool(proof.get("registry_street") or first_party_signals.get("address_match") or g4_signals.get("registered_street_and_postcode") or registry_declared.get("address_match") or registry_floor.get("address_match")),
+    }
+    has_registry_corroboration = any(corroboration.values())
+    foreign_entity_form = bool(FOREIGN_ENTITY_FORM_RE.search(text))
+    reasons: list[str] = []
+    if identity.get("status") == "related_or_uncertain" and not own_org_number_on_page:
+        reasons.append("related_or_uncertain_without_org_number")
+    if first_party.get("publishable") is False and not own_org_number_on_page and not has_registry_corroboration:
+        reasons.append("first_party_without_registry_corroboration")
+    if foreign_entity_form and not own_org_number_on_page:
+        reasons.append("foreign_entity_form")
+    blocked = bool(enabled and reasons)
+    return {
+        "enabled": enabled,
+        "publishable": bool(existing_publishable and not blocked),
+        "blocked": blocked,
+        "candidate_source": str(candidate_source or ""),
+        "identity_status": identity.get("status"),
+        "org_number_on_page": own_org_number_on_page,
+        "page_organisation_numbers": sorted(page_numbers),
+        "foreign_entity_form": foreign_entity_form,
+        "corroboration": corroboration,
+        "has_registry_corroboration": has_registry_corroboration,
         "reasons": reasons,
     }
 

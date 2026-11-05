@@ -180,7 +180,7 @@ class BriefQualityTests(unittest.TestCase):
                 {"source": "wikidata_p856_cache", "state": "failed", "status_code": 502},
             ]}},
         }
-        self.assertEqual(_second_chance_failure_kind_counts(state, ["1"]), {"connect": 1, "http_5xx": 1, "timeout": 1})
+        self.assertEqual(_second_chance_failure_kind_counts(state, ["1"]), {"connect": 1, "http_5xx": 1, "nxdomain": 0, "timeout": 1})
 
     def test_second_chance_reports_selected_count_by_reason(self) -> None:
         state = {
@@ -202,7 +202,7 @@ class BriefQualityTests(unittest.TestCase):
         )
         self.assertEqual(
             _second_chance_failure_kind_counts(state, selected),
-            {"connect": 1, "http_5xx": 0, "timeout": 1},
+            {"connect": 1, "http_5xx": 0, "nxdomain": 0, "timeout": 1},
         )
 
     def test_slow_second_chance_hits_cap_and_reports_skipped(self) -> None:
