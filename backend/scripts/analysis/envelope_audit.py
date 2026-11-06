@@ -13,9 +13,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from norway_company_agent.registry.contract import SCORED_EXTERNAL_FIELDS  # noqa: E402
+from norway_company_agent.registry.contract import SCORED_EXTERNAL_FIELDS, official_website_claim_domain  # noqa: E402
 from norway_company_agent.site_facts import JOB_NAV_WORDS, parse_date, parse_datetime  # noqa: E402
-from norway_company_agent.web.website import registered_domain  # noqa: E402
 
 
 REQUIRED_EVIDENCE = ("source_url", "source_class", "retrieved_at", "content_sha256", "claim_span")
@@ -207,13 +206,16 @@ def audit(rows: list[dict[str, Any]]) -> dict[str, Any]:
                     if not isinstance(value, str) or not value.strip():
                         scored_value_errors.append({"organisation_number": row.get("organisation_number"), "field": field, "kind": "scored_value_not_string"})
                     elif field == "official_website" and refs and refs[0] in evidence_by_id:
-                        parsed = urllib.parse.urlparse(value.strip())
-                        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                        value_domain = official_website_claim_domain(value)
+                        claim_url = str(claim.get("url") or "").strip()
+                        claim_url_domain = official_website_claim_domain(claim_url) if claim_url else value_domain
+                        if value_domain is None or claim_url_domain is None:
                             scored_value_errors.append({"organisation_number": row.get("organisation_number"), "field": field, "kind": "official_website_invalid_url"})
                         else:
                             source_url = str((evidence_by_id.get(refs[0]) or {}).get("source_url") or "")
-                            if not source_url or registered_domain(value) != registered_domain(source_url):
-                                scored_value_errors.append({"organisation_number": row.get("organisation_number"), "field": field, "kind": "official_website_domain_mismatch", "value_domain": registered_domain(value), "source_domain": registered_domain(source_url)})
+                            source_domain = official_website_claim_domain(source_url)
+                            if not source_domain or value_domain != source_domain or claim_url_domain != source_domain:
+                                scored_value_errors.append({"organisation_number": row.get("organisation_number"), "field": field, "kind": "official_website_domain_mismatch", "value_domain": value_domain, "source_domain": source_domain})
                 for ref in refs:
                     evidence_row = evidence_by_id.get(ref) or {}
                     missing = [key for key in REQUIRED_EVIDENCE if not evidence_row.get(key)]

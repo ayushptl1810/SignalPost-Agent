@@ -12,6 +12,7 @@ from typing import Any, Callable, Iterable
 
 from ..cache.universe import CACHE_SCHEMA_VERSION
 from ..core.identity import apply_website_identity_gate
+from ..web.name_index import load_registry_name_index, registry_name_key_count
 from ..registry.sampling import stratum
 from ..web.candidates import (
     NAME_DOMAIN_LIMIT,
@@ -55,6 +56,11 @@ def candidate_domains(
     allowed_sources: Iterable[str] | None = None,
 ) -> list[dict[str, str]]:
     """Return registry/NAV/name candidates in strongest-first order."""
+    # Candidate enumeration is also the natural batch setup point. Loading the
+    # optional immutable index here lets callers that pre-resolve candidates do
+    # so before their per-record deadline clock starts.
+    load_registry_name_index()
+    registry_name_key_count(record.get("name"))
     found: list[dict[str, str]] = []
     seen: set[str] = set()
     seed_candidates_added = 0
@@ -496,6 +502,10 @@ def process_record(
 ) -> dict[str, Any]:
     if gate not in {"g3", "g4"}:
         raise ValueError("gate must be g3 or g4")
+    # The optional local registry index is immutable support data. Prepare it
+    # before the per-company discovery clock starts so a JSON decompression or
+    # first-use parse cannot consume the existing fetch/deadline budget.
+    load_registry_name_index()
     started = time.monotonic()
     candidates = candidate_domains(
         record,
@@ -831,6 +841,13 @@ def process_record(
                     "rule": None,
                     "reasons": [*(g4_assessment.get("reasons") or []), "part-of-name domain lacks full legal-name or registry phone/email proof"],
                 }
+            if (g4_assessment.get("g4_signals") or {}).get("unique_legal_name_domain"):
+                identity_assessment = (identity.get("value") or {}).get("identity_assessment") or {}
+                proofs = list(identity_assessment.get("proofs") or [])
+                if "unique_legal_name_domain" not in proofs:
+                    proofs.append("unique_legal_name_domain")
+                identity_assessment["proofs"] = proofs
+                identity_assessment["proof"] = "unique_legal_name_domain"
             final_publish_gate = final_website_publish_gate(
                 profile,
                 identity,

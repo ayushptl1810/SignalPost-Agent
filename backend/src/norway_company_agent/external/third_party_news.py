@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
+import html
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from typing import Any, Callable
 from bs4 import BeautifulSoup
 
 from ..core.evidence import evidence, utc_now
+from ..core.evidence_archive import quote_for
 from ..core.orgnumber import extract_org_numbers
 from ..site_facts import parse_activity_html, parse_datetime
 from ..web import website as safe_web
@@ -29,6 +31,7 @@ from .external_footprint import policy_is_approved
 
 GDELT_ENDPOINT = "https://api.gdeltproject.org/api/v2/doc/doc"
 GOOGLE_NEWS_ENDPOINT = "https://news.google.com/rss/search"
+NEWS_FEED_BYTES_ENV = "SIGNALPOST_NEWS_FEED_BYTES"
 _SEARCH_USER_AGENT = "SignalpostResearch/1.0 (bounded public-news qualification)"
 _LEGAL = {"as", "asa", "sa", "ba", "da", "ans", "enk", "nuf", "sti", "iks"}
 _GENERIC = {
@@ -101,6 +104,105 @@ def _published_at(value: Any) -> str | None:
         return parse_datetime(value)
 
 
+def _as_utc_datetime(value: Any) -> datetime | None:
+    parsed = parse_datetime(value)
+    if not parsed:
+        return None
+    try:
+        iso_value = parsed[:-1] + "+00:00" if parsed.endswith(("Z", "z")) else parsed
+        result = datetime.fromisoformat(iso_value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if result.tzinfo is None:
+        result = result.replace(tzinfo=timezone.utc)
+    return result.astimezone(timezone.utc)
+
+
+def _feed_registration_date(profile: dict[str, Any]) -> str | None:
+    """Return the Entity Register date, failing closed when it is absent."""
+    raw = profile.get("raw") if isinstance(profile.get("raw"), dict) else {}
+    values: list[Any] = [profile.get("registration_date"), profile.get("registered_at")]
+    preferred = {
+        "registreringsdatoenhetsregisteret",
+        "registrationdate",
+        "registrationdateenhetsregisteret",
+    }
+    for key, value in raw.items():
+        normalized = _fold(key).replace(" ", "")
+        if normalized in preferred:
+            values.insert(0, value)
+    for value in values:
+        parsed = parse_datetime(value)
+        if parsed:
+            return parsed
+    return None
+
+
+def _feed_word_match(token: str, text: str) -> bool:
+    normalized = _fold(text)
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(_fold(token))}(?![a-z0-9])", normalized))
+
+
+def _feed_distinctive_tokens(profile: dict[str, Any]) -> list[str]:
+    tokens = [token for token in _fold(profile.get("name")).split() if token not in _LEGAL]
+    municipality = _fold(profile.get("municipality"))
+    return [token for token in tokens if token not in _GENERIC and token != municipality]
+
+
+def _feed_identity_allowed(profile: dict[str, Any], title: str, description: str) -> bool:
+    text = f"{title} {description}"
+    own_org = _org(profile)
+    numbers = set(extract_org_numbers(text))
+    labelled_numbers = _labelled_org_numbers(text)
+    if own_org and (labelled_numbers - {own_org}):
+        return False
+    distinctive = _feed_distinctive_tokens(profile)
+    if not distinctive or (len(distinctive) == 1 and distinctive[0] in _COMMON_SURNAMES):
+        return False
+    if own_org and own_org in numbers:
+        return True
+    core = " ".join(distinctive)
+    if len("".join(distinctive)) < 6 or not all(_feed_word_match(token, text) for token in distinctive):
+        return False
+    legal_terms = [token for token in _fold(profile.get("legal_form")).split() if token]
+    name_legal_terms = [token for token in _fold(profile.get("name")).split() if token in _LEGAL]
+    municipality_values, _addresses = _identity_fields(profile)
+    identity_terms = [*legal_terms, *name_legal_terms, *municipality_values]
+    return bool(core and any(_feed_word_match(term, text) for term in identity_terms if term))
+
+
+def _feed_outlet_allowed(source_url: str) -> bool:
+    parsed = urllib.parse.urlparse(source_url)
+    host = (parsed.hostname or "").rstrip(".").casefold()
+    return parsed.scheme in {"http", "https"} and bool(host) and host.endswith(".no")
+
+
+def _feed_quote(exact: str, raw: bytes) -> dict[str, Any] | None:
+    source = raw.decode("utf-8", errors="replace")
+    for candidate in (exact, html.escape(exact, quote=False), html.escape(exact, quote=True)):
+        quote = quote_for(candidate, source, text_view="raw")
+        if quote:
+            return quote
+    return None
+
+
+def _feed_published_at(value: Any) -> str | None:
+    published = _published_at(value)
+    if published and re.fullmatch(r"\d{4}-\d{2}-\d{2}", published):
+        return published + "T00:00:00Z"
+    return published
+
+
+def _feed_date_allowed(profile: dict[str, Any], published_at: str | None) -> bool:
+    published = _as_utc_datetime(published_at)
+    registered = _as_utc_datetime(_feed_registration_date(profile))
+    if published is None or registered is None:
+        return False
+    if published.date() <= registered.date():
+        return False
+    return published <= datetime.now(timezone.utc)
+
+
 def _fetch_bytes(
     url: str,
     *,
@@ -154,7 +256,115 @@ def _fetch_bytes(
         return None, metrics
 
 
+def news_feed_bytes_enabled(env: Any = None) -> bool:
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_FEED_BYTES_ENV, "0")).strip() == "1"
+
+
+def _search_google_feed_bytes(
+    profile: dict[str, Any],
+    *,
+    timeout: float,
+    request_policy: Any = None,
+    query_text: str | None = None,
+    query_kind: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Qualify bounded Google RSS items directly from the fetched feed bytes."""
+    query = query_text or f'"{profile.get("name", "")}"'
+    url = GOOGLE_NEWS_ENDPOINT + "?" + urllib.parse.urlencode({"q": query, "hl": "no", "gl": "NO", "ceid": "NO:no"})
+    document, metrics = _fetch_bytes(
+        url,
+        timeout=timeout,
+        request_policy=request_policy,
+        accept="application/rss+xml, application/xml, text/xml",
+        max_bytes=500_000,
+        honour_robots=False,
+    )
+    report: dict[str, Any] = {"source": "google_news_rss", "candidates": 0, "metrics": metrics}
+    if not document:
+        report["error"] = metrics.get("error")
+        return [], report
+    raw = document.get("raw") or b""
+    content_hash = str(document.get("content_sha256") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", content_hash):
+        report["error"] = "missing_feed_content_hash"
+        return [], report
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        report["error"] = "invalid_rss"
+        return [], report
+    retrieved_at = str(document.get("retrieved_at") or utc_now())
+    candidates: list[dict[str, Any]] = []
+    rejection_reasons: Counter[str] = Counter()
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        description = (item.findtext("description") or "").strip()
+        pub_date_text = (item.findtext("pubDate") or "").strip()
+        source_node = item.find("source")
+        publisher_name = (source_node.text or "").strip() if source_node is not None else ""
+        publisher_url = str(source_node.get("url") or "").strip() if source_node is not None else ""
+        published_at = _feed_published_at(pub_date_text)
+        parsed_link = urllib.parse.urlparse(link)
+        reason: str | None = None
+        if not title or not link or parsed_link.scheme not in {"http", "https"} or not parsed_link.hostname:
+            reason = "feed_item_url_or_title_invalid"
+        elif not _feed_identity_allowed(profile, title, description):
+            reason = "feed_identity_gate"
+        elif not _feed_outlet_allowed(publisher_url):
+            reason = "feed_outlet_not_no"
+        elif not _feed_date_allowed(profile, published_at):
+            reason = "feed_date_gate"
+        title_quote = _feed_quote(title, raw)
+        date_quote = _feed_quote(pub_date_text, raw)
+        if reason is None and (not title_quote or not date_quote):
+            reason = "feed_quote_missing"
+        if reason:
+            rejection_reasons[reason] += 1
+            continue
+        item_value = f"{title} ({published_at})"
+        candidates.append(
+            {
+                "connector": "google_news_rss",
+                "query_kind": query_kind,
+                "feed_bytes": True,
+                "search_url": url,
+                "source_url": url,
+                "candidate_url": link,
+                "url": link,
+                "title": title,
+                "description": description,
+                "value": item_value,
+                "publisher": publisher_name or publisher_url,
+                "publisher_url": publisher_url,
+                "candidate_date": published_at,
+                "published_at": published_at,
+                "date": published_at,
+                "effective_at": published_at,
+                "content_sha256": content_hash,
+                "article_content_sha256": content_hash,
+                "claim_span": title,
+                "quote": title_quote,
+                "quote_pub_date": date_quote,
+                "feed_quotes": {"title": title_quote, "pubDate": date_quote},
+                "source_class": "third_party_news",
+                "extraction_method": "google_news_rss_feed_bytes",
+                "retrieved_at": retrieved_at,
+                "discovered_via": url,
+            }
+        )
+        if len(candidates) >= 3:
+            break
+    report["candidates"] = len(candidates)
+    if rejection_reasons:
+        report["rejection_reasons"] = dict(rejection_reasons)
+    return candidates, report
+
+
 def _search_google(profile: dict[str, Any], *, timeout: float, request_policy: Any = None, query_text: str | None = None, query_kind: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if news_feed_bytes_enabled():
+        return _search_google_feed_bytes(profile, timeout=timeout, request_policy=request_policy, query_text=query_text, query_kind=query_kind)
     query = query_text or f'"{profile.get("name", "")}"'
     url = GOOGLE_NEWS_ENDPOINT + "?" + urllib.parse.urlencode({"q": query, "hl": "no", "gl": "NO", "ceid": "NO:no"})
     document, metrics = _fetch_bytes(url, timeout=timeout, request_policy=request_policy, accept="application/rss+xml, application/xml, text/xml", max_bytes=500_000, honour_robots=False)
@@ -479,12 +689,13 @@ def collect_third_party_news(
             publish_shared_state(source)
             source_bucket = candidates_by_source.setdefault(source, [])
             seen = seen_nominations.setdefault(source, set())
+            source_cap = 3 if source == "google_news_rss" and news_feed_bytes_enabled() else 10
             for row in rows:
                 if not isinstance(row, dict):
                     continue
                 target = str(row.get("candidate_url") or "")
                 nomination_key = (target, _fold(row.get("title")))
-                if not target or nomination_key in seen or len(source_bucket) >= 10:
+                if not target or nomination_key in seen or len(source_bucket) >= source_cap:
                     continue
                 seen.add(nomination_key)
                 row = {**row, "connector": source, "query_kind": row.get("query_kind") or query_kind}
@@ -495,17 +706,28 @@ def collect_third_party_news(
     metrics["candidates"] = sum(len(rows) for rows in candidates_by_source.values())
     seen_urls: set[str] = set()
     qualified: list[dict[str, Any]] = []
+    feed_published = 0
     for candidate in sorted(candidates, key=lambda item: (str(item.get("candidate_date") or ""), str(item.get("candidate_url") or ""), str(item.get("connector") or "")), reverse=True):
         target = str(candidate.get("candidate_url") or "")
         source = str(candidate.get("connector") or "")
         if target in seen_urls or time.monotonic() >= local_deadline or len(qualified) >= 10 or circuits.get(source, {}).get("open"):
             continue
+        if candidate.get("feed_bytes") and feed_published >= 3:
+            continue
         seen_urls.add(target)
-        article, report = _qualify_candidate(profile, candidate, timeout=min(timeout, max(0.1, local_deadline - time.monotonic())), request_policy=request_policy, fetcher=publisher_fetcher)
+        if candidate.get("feed_bytes"):
+            # The RSS response itself is the verified source for this opt-in
+            # path. Do not resolve the Google wrapper or fetch a publisher
+            # page, while retaining the existing identity/date/outlet gates.
+            article, report = dict(candidate), {"reason": "verified"}
+        else:
+            article, report = _qualify_candidate(profile, candidate, timeout=min(timeout, max(0.1, local_deadline - time.monotonic())), request_policy=request_policy, fetcher=publisher_fetcher)
         _record_circuit_failure(circuits.setdefault(source, {"open": False, "consecutive_failures": 0}), report)
         publish_shared_state(source)
         if article:
             qualified.append(article)
+            if candidate.get("feed_bytes"):
+                feed_published += 1
             metrics["verified"] += 1
             metrics["source_yield"].setdefault(source, {"candidates": 0, "verified": 0, "published": 0})["verified"] += 1
         else:
@@ -559,14 +781,19 @@ def attach_third_party_news(profile: dict[str, Any], items: list[dict[str, Any]]
     merged.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("url") or "")), reverse=True)
     if existing is None:
         first = items[0]
+        feed_item = bool(first.get("feed_bytes"))
         records["public_activity"] = evidence(
             "public_activity", "available", "third_party_news", str(first.get("source_url") or first.get("url") or ""),
             value={"items": merged[:20], "checked": True, "max_items": 20},
-            note="Approved third-party dated news; every item was live-fetched and identity-checked.",
-            retrieved_at=first.get("retrieved_at") or utc_now(), content_sha256=first.get("article_content_sha256"),
-            effective_at=first.get("published_at") or first.get("date"), extraction_method="publisher_article_html",
+            note=("Approved Google News RSS item; the RSS response bytes were identity-checked." if feed_item else "Approved third-party dated news; every item was live-fetched and identity-checked."),
+            retrieved_at=first.get("retrieved_at") or utc_now(), content_sha256=first.get("article_content_sha256") or first.get("content_sha256"),
+            effective_at=first.get("published_at") or first.get("date"), extraction_method=str(first.get("extraction_method") or "publisher_article_html"),
         )
         records["public_activity"]["claim_span"] = str(first.get("article_claim_span") or first.get("claim_span") or first.get("title") or "")[:1000]
+        if isinstance(first.get("quote"), dict):
+            records["public_activity"]["quote"] = first["quote"]
+        if isinstance(first.get("feed_quotes"), dict):
+            records["public_activity"]["quote_fields"] = first["feed_quotes"]
     else:
         existing.setdefault("value", {})["items"] = merged[:20]
         existing["value"]["checked"] = True

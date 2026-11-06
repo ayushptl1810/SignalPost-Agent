@@ -34,6 +34,17 @@ def test_s43_name_guesses_fold_accents_skip_generic_one_word_and_keep_acronyms()
     assert "abk" in name_domain_variants("ABK AS")
 
 
+def test_s52_unicode_acronym_boundary_does_not_split_norwegian_names() -> None:
+    for name, fragments in (
+        ("BJØRN AS", ("bj", "rn")),
+        ("GÅRD AS", ("rd",)),
+        ("OLSSØN CONSULTING AS", ("olss",)),
+    ):
+        variants = name_domain_variants(name)
+        assert all(fragment not in variants and f"{fragment}-as" not in variants for fragment in fragments)
+    assert "abc" in name_domain_variants("ABC BYGG AS")
+
+
 def test_s43_name_guess_cap_marks_part_of_name_candidates() -> None:
     found = candidate_domains(_profile("Kencha Byggservice AS"))
     partial = [item for item in found if item["domain"] == "kencha.no"]

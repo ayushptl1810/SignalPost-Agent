@@ -15,12 +15,11 @@ from typing import Any, Iterable
 
 from ..core.evidence import evidence, infer_extraction_method, utc_now
 from ..core.evidence_archive import archive_bytes, quote_for, quote_from_json
-from .contract import ALLOWED_AVAILABILITY, SCORED_EXTERNAL_FIELDS, build_contract_sections
+from .contract import ALLOWED_AVAILABILITY, SCORED_EXTERNAL_FIELDS, build_contract_sections, official_website_claim_domain
 from .official import BRREG_ENTITY, accounting_obligation_assessment, normalize_entity
 from ..core.http import FetchResult, fetch_json, fetch_result_text
 from .sampling import file_sha256, iter_bulk
 from ..site_facts import parse_date, parse_datetime, suppress_unverified_site_facts
-from ..web.website import registered_domain
 
 
 TERMINAL_STATES = {
@@ -143,6 +142,7 @@ HYBRID_ENVELOPE_KEYS = (
     "availability",
     "legal_name",
     "operations",
+    "synthesis",
 )
 
 
@@ -629,6 +629,8 @@ def _hybrid_atomic_claim(
         "confidence": 1.0 if availability == "available" else 0.0,
         "evidence_ids": references,
     }
+    if "url" in source:
+        claim["url"] = deepcopy(source["url"])
     if reason:
         claim["note"] = reason
     if details:
@@ -799,6 +801,11 @@ def _hybrid_atomic_claims(
         if source:
             claims.append(_hybrid_atomic_claim(field="dated_news", value=None, source_claim=source, aliases=aliases, evidence_by_id=evidence_by_id, note="No dated company-owned news item was verified."))
 
+    activity_claims = [item for item in index.get("dated_activity") or [] if isinstance(item, dict)]
+    for activity_claim in activity_claims:
+        details = activity_claim.get("value_details") if isinstance(activity_claim.get("value_details"), dict) else {}
+        claims.append(_hybrid_atomic_claim(field="dated_activity", value=activity_claim.get("value"), source_claim=activity_claim, aliases=aliases, evidence_by_id=evidence_by_id, details={"value_details": details}))
+
     refresh_claim = _hybrid_first(index, "refresh_metadata")
     if refresh_claim:
         claims.append(_hybrid_atomic_claim(field="refresh_metadata", value=refresh_claim.get("value"), source_claim=refresh_claim, aliases=aliases, evidence_by_id=evidence_by_id))
@@ -864,6 +871,8 @@ def to_hybrid_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         "legal_name": deepcopy((source.get("profile") or {}).get("name")),
         "operations": deepcopy(source.get("operations") or {}),
     })
+    if "synthesis" in source:
+        result["synthesis"] = deepcopy(source["synthesis"])
     return result
 
 
@@ -1267,6 +1276,7 @@ def terminal_envelope(
     modules: Iterable[str],
     started_at: str,
     completed_at: str,
+    changes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     # A resumed profile may contain site facts fetched before a later identity
     # assessment was recorded.  Re-apply the boundary at snapshot time so a
@@ -1295,7 +1305,7 @@ def terminal_envelope(
         entity_state = "submission_error" if any(item["state"] == "submission_error" for item in module_states.values()) else "complete"
     output_profile = deepcopy(profile)
     try:
-        contract = build_contract_sections(output_profile, run_id=run_id, started_at=started_at, completed_at=completed_at)
+        contract = build_contract_sections(output_profile, run_id=run_id, started_at=started_at, completed_at=completed_at, changes=changes)
     except Exception as exc:  # noqa: BLE001 - one odd profile must never lose the batch
         contract = {
             "run": {"run_id": run_id, "started_at": started_at, "completed_at": completed_at, "terminal_status": "source_error"},
@@ -1370,13 +1380,16 @@ def validate_envelopes(envelopes: list[dict[str, Any]], expected_count: int) -> 
                 if not isinstance(value, str) or not value.strip():
                     contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": field, "kind": "scored_value_not_string"})
                 elif field == "official_website":
-                    parsed = urllib.parse.urlparse(value.strip())
-                    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                    value_domain = official_website_claim_domain(value)
+                    claim_url = str(claim.get("url") or "").strip()
+                    claim_url_domain = official_website_claim_domain(claim_url) if claim_url else value_domain
+                    if value_domain is None or claim_url_domain is None:
                         contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": field, "kind": "official_website_invalid_url"})
                     elif refs and refs[0] in evidence_by_id:
                         source_url = str(evidence_by_id[refs[0]].get("source_url") or "")
-                        if not source_url or registered_domain(value) != registered_domain(source_url):
-                            contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": field, "kind": "official_website_domain_mismatch", "value_domain": registered_domain(value), "source_domain": registered_domain(source_url)})
+                        source_domain = official_website_claim_domain(source_url)
+                        if not source_domain or value_domain != source_domain or claim_url_domain != source_domain:
+                            contract_errors.append({"organisation_number": envelope.get("organisation_number"), "field": field, "kind": "official_website_domain_mismatch", "value_domain": value_domain, "source_domain": source_domain})
             if claim.get("availability") == "available" and claim.get("field") in {"latest_annual_accounts", "accounts_history"} and _value_has_reporting_period(claim.get("value")):
                 for ref in refs:
                     if ref in evidence_by_id and not evidence_by_id[ref].get("reporting_period"):

@@ -15,6 +15,8 @@ out/
 !/backend/data/website-candidate-seeds.json.gz
 !/backend/data/website-candidate-seeds.meta.json
 !/backend/data/website-candidate-seeds.LICENSE.md
+!/backend/data/registry-name-index.json.gz
+!/backend/data/registry-name-index.meta.json
 .env
 graphify-out/
 node_modules/

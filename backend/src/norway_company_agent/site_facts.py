@@ -421,6 +421,12 @@ def careers_one_hop_enabled(env: Mapping[str, str] | None = None) -> bool:
     return str(values.get("SIGNALPOST_CAREERS_ONE_HOP", "1")).strip() != "0"
 
 
+def role_level_hiring_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Keep per-role hiring claims enabled unless the owner disables them."""
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_ROLE_LEVEL_HIRING", "1")).strip() != "0"
+
+
 def _careers_one_hop_link(url: str, label: Any = "") -> bool:
     parsed = urllib.parse.urlparse(str(url or ""))
     path = urllib.parse.unquote(parsed.path or "")
@@ -992,12 +998,20 @@ def parse_sitemap_activity(raw: str | bytes, url: str) -> list[dict[str, Any]]:
     return _dedupe_items(found, keys=("date", "url", "title"))
 
 
-def _job_from_jsonld(node: dict[str, Any], page_url: str, *, as_of: date | None = None, company_name: str = "", organisation_number: str = "") -> dict[str, Any] | None:
+def _job_from_jsonld(
+    node: dict[str, Any],
+    page_url: str,
+    *,
+    as_of: date | None = None,
+    company_name: str = "",
+    organisation_number: str = "",
+    company_domain: str = "",
+) -> dict[str, Any] | None:
     kinds = node.get("@type") or node.get("type") or []
     kinds = {str(item).casefold() for item in (kinds if isinstance(kinds, list) else [kinds])}
     if "jobposting" not in kinds:
         return None
-    if not _job_employer_matches(node, company_name=company_name, organisation_number=organisation_number):
+    if not _job_employer_matches(node, company_name=company_name, organisation_number=organisation_number, company_domain=company_domain):
         return None
     url = urllib.parse.urljoin(page_url, str(node.get("url") or page_url))
     if not _job_url_allowed(page_url, url):
@@ -1017,10 +1031,15 @@ def _job_from_jsonld(node: dict[str, Any], page_url: str, *, as_of: date | None 
     posted = parse_date(node.get("datePosted"))
     closing = parse_date(node.get("validThrough"))
     reference = as_of or datetime.now(timezone.utc).date()
+    role_level = role_level_hiring_enabled()
+    if role_level and not posted:
+        return None
+    if role_level and closing and date.fromisoformat(closing) < reference:
+        return None
     if posted and date.fromisoformat(posted) > reference:
         closing = closing or posted
         posted = None
-    return {"title": title, "location": location, "posted": posted, "effective_at": posted, "closing": closing, "url": url, "claim_span": _claim_span(title, location, node.get("description")), "source_class": "company_owned", "extraction_method": "html_jsonld"}
+    return {"title": title, "location": location, "posted": posted, "effective_at": posted, "closing": closing, "url": url, "claim_span": _claim_span(title, location, node.get("description")), "source_class": "company_owned", "extraction_method": "html_jsonld", "role_level": role_level}
 
 
 def _location_text(value: Any) -> str:
@@ -1040,10 +1059,12 @@ def _ats_platform(url: str) -> str:
     return {"teamtailor.com": "teamtailor", "recman.no": "recman", "jobylon.com": "jobylon", "easycruit.com": "easycruit", "reachmee.com": "reachmee", "reachmee.no": "reachmee", "finn.no": "finn"}.get(domain, domain)
 
 
-def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None = None, as_of: date | None = None, company_name: str = "", organisation_number: str = "") -> tuple[list[dict[str, Any]], bool]:
+def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None = None, as_of: date | None = None, company_name: str = "", organisation_number: str = "", company_domain: str = "") -> tuple[list[dict[str, Any]], bool]:
     soup = soup or _parse_soup(html)
     json_ld = _jsonld_from_html(soup)
-    jobs = [item for node in _jsonld_values(json_ld) if (item := _job_from_jsonld(node, url, as_of=as_of, company_name=company_name, organisation_number=organisation_number))]
+    company_domain = company_domain or safe_web.registered_domain(url)
+    role_level = role_level_hiring_enabled()
+    jobs = [item for node in _jsonld_values(json_ld) if (item := _job_from_jsonld(node, url, as_of=as_of, company_name=company_name, organisation_number=organisation_number, company_domain=company_domain))]
     for anchor in soup.select("a[href]")[:300]:
         target = urllib.parse.urljoin(url, str(anchor.get("href") or ""))
         if not _is_recognized_ats_url(target):
@@ -1053,7 +1074,7 @@ def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None =
             previous = anchor.find_all_previous(["h2", "h3", "h4"], limit=1)
             title = _clean_job_title(previous[0].get_text(" ", strip=True) if previous else "")
         if title and not _is_navigation_job_title(title) and _job_title_is_ats_posting(title) and not _job_path_is_editorial(target):
-            jobs.append({"title": title, "location": "", "posted": None, "effective_at": None, "closing": None, "url": target, "platform": _ats_platform(target), "claim_span": _claim_span(title, ""), "source_class": "company_owned", "extraction_method": "html_text_span"})
+            jobs.append({"title": title, "location": "", "posted": None, "effective_at": None, "closing": None, "url": target, "platform": _ats_platform(target), "claim_span": _claim_span(title, ""), "source_class": "company_owned", "extraction_method": "html_text_span", "role_level": role_level})
     # Off a careers page, a generic article/li card is a job only when it links to a job-shaped URL
     # (S29 live: ArcticZymes /biomanufacturing product card is not; GramArt's news-listing card
     # linking /ledig-stilling-som-advokat/ is).
@@ -1082,7 +1103,7 @@ def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None =
         if posted and date.fromisoformat(posted) > (as_of or datetime.now(timezone.utc).date()):
             # A future date on a visible job card is the application deadline, not the posting date.
             posted, closing = None, posted
-        jobs.append({"title": title, "location": "", "posted": posted, "effective_at": posted, "closing": closing, "url": target, "claim_span": _claim_span(title, text), "source_class": "company_owned", "extraction_method": "html_text_span"})
+        jobs.append({"title": title, "location": "", "posted": posted, "effective_at": posted, "closing": closing, "url": target, "claim_span": _claim_span(title, text), "source_class": "company_owned", "extraction_method": "html_text_span", "role_level": role_level})
     if _job_page_is_career_url(url) and not NO_OPEN_ROLES.search(" ".join(soup.get_text(" ", strip=True).split())):
         visible = " ".join(soup.get_text(" ", strip=True).split())
         if APPLY_MARKERS.search(visible):
@@ -1093,7 +1114,7 @@ def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None =
                 closing = None
                 if posted and posted > (as_of or datetime.now(timezone.utc).date()).isoformat():
                     posted, closing = None, posted
-                jobs.append({"title": title, "location": "", "posted": posted, "effective_at": posted, "closing": closing, "url": url, "claim_span": _claim_span(title, visible), "source_class": "company_owned", "extraction_method": "html_text_span"})
+                jobs.append({"title": title, "location": "", "posted": posted, "effective_at": posted, "closing": closing, "url": url, "claim_span": _claim_span(title, visible), "source_class": "company_owned", "extraction_method": "html_text_span", "role_level": role_level})
     selectors = soup.select("article, li, [class*='job'], [class*='stilling'], [class*='career']")
     return [_attach_source_proof(item, html, html=True) for item in _dedupe_jobs(jobs)], bool(json_ld or selectors or _job_page_is_career_url(url))
 
@@ -1235,7 +1256,7 @@ def _company_name_matches(candidate: Any, company_name: str) -> bool:
     return bool(left and right and (left <= right or right <= left or len(left & right) >= max(1, min(2, len(right)))))
 
 
-def _job_employer_matches(node: dict[str, Any], *, company_name: str = "", organisation_number: str = "") -> bool:
+def _job_employer_matches(node: dict[str, Any], *, company_name: str = "", organisation_number: str = "", company_domain: str = "") -> bool:
     employer = node.get("hiringOrganization") or node.get("hiring_organization")
     if not employer:
         return True
@@ -1246,8 +1267,27 @@ def _job_employer_matches(node: dict[str, Any], *, company_name: str = "", organ
     employer_org = re.sub(r"\D", "", str(employer.get("identifier") or employer.get("orgnr") or employer.get("organisationNumber") or ""))
     if employer_org and organisation_number:
         return employer_org == organisation_number
+    employer_urls = employer.get("url") or employer.get("sameAs") or employer.get("@id") or ""
+    if isinstance(employer_urls, list):
+        employer_urls = employer_urls[0] if employer_urls else ""
+    employer_domain = ""
+    if employer_urls:
+        try:
+            employer_domain = safe_web.registered_domain(str(employer_urls))
+        except (TypeError, ValueError):
+            return False
+    if employer_domain:
+        if not company_domain:
+            return False
+        try:
+            expected_domain = safe_web.registered_domain(company_domain if "://" in company_domain else "https://" + company_domain)
+        except (TypeError, ValueError):
+            return False
+        return bool(expected_domain and employer_domain == expected_domain)
     employer_name = str(employer.get("name") or "").strip()
-    return not employer_name or not company_name or _company_name_matches(employer_name, company_name)
+    if not employer_name or not company_name:
+        return False
+    return _stem_tokens(employer_name) == _stem_tokens(company_name)
 
 
 def _stem_tokens(value: Any) -> set[str]:
@@ -1714,7 +1754,7 @@ def extract_site_facts(profile: dict[str, Any], *, extra_documents: list[dict[st
         phase_timings_ms["activity"] += (time.perf_counter() - activity_started) * 1000
         hiring_started = time.perf_counter()
         if raw:
-            jobs, parseable = parse_jobs_html(raw, page_url, soup=soup, as_of=_retrieved_date(retrieved_at), company_name=company_name, organisation_number=organisation_number)
+            jobs, parseable = parse_jobs_html(raw, page_url, soup=soup, as_of=_retrieved_date(retrieved_at), company_name=company_name, organisation_number=organisation_number, company_domain=safe_web.registered_domain(base_url))
             site_jobs.extend(jobs)
             if jobs:
                 career_found = True
@@ -2461,7 +2501,7 @@ def attach_site_facts(profile: dict[str, Any], facts: dict[str, Any]) -> dict[st
 
 
 __all__ = [
-    "ACTIVITY_TERMS", "CAREER_TERMS", "attach_site_facts", "enrich_site_facts",
+    "ACTIVITY_TERMS", "CAREER_TERMS", "attach_site_facts", "enrich_site_facts", "role_level_hiring_enabled",
     "extract_company_brief", "extract_site_facts", "parse_activity_feed", "parse_activity_wp_json",
     "parse_activity_html", "parse_date", "parse_datetime", "parse_jobs_html", "parse_sitemap_activity", "parse_sitemap_article_urls", "parse_sitemap_career_urls",
     "suppress_unverified_site_facts",

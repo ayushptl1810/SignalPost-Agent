@@ -50,12 +50,13 @@ def _profile(*, website_status: str = "available", url: str = "https://musikkinn
 def test_available_official_website_is_a_url_and_preserves_full_details() -> None:
     profile, old_value = _profile()
 
-    contract = build_contract_sections(
-        profile,
-        run_id="s34-test",
-        started_at="2026-10-14T00:00:00Z",
-        completed_at="2026-10-14T00:01:00Z",
-    )
+    with patch.dict(os.environ, {"SIGNALPOST_CLAIM_VALUE_FORMAT": "0"}, clear=False):
+        contract = build_contract_sections(
+            profile,
+            run_id="s34-test",
+            started_at="2026-10-14T00:00:00Z",
+            completed_at="2026-10-14T00:01:00Z",
+        )
     claim = next(item for item in contract["claims"] if item["field"] == "official_website")
     evidence_row = next(item for item in contract["evidence"] if item["id"] == claim["evidence_ids"][0])
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import urllib.parse
 from copy import deepcopy
@@ -12,10 +13,10 @@ from typing import Any
 
 from ..core.evidence import evidence, infer_extraction_method, utc_now
 from ..core.evidence_archive import quote_for
-from ..web.website import normalize_social_url
+from ..web.website import normalize_social_url, registered_domain
 
 ALLOWED_AVAILABILITY = {"available", "not_available", "blocked", "not_applicable", "ambiguous", "failed", "not_checked"}
-SCORED_EXTERNAL_FIELDS = frozenset({"official_website", "social_profile", "hiring_signal", "dated_news"})
+SCORED_EXTERNAL_FIELDS = frozenset({"official_website", "social_profile", "hiring_signal", "dated_news", "dated_activity"})
 FALLBACK_EVIDENCE_URL = "https://builderr.ai/docs/signalpost-evaluation-harness.md"
 EMPTY_BODY_SHA256 = hashlib.sha256(b"").hexdigest()
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$", re.I)
@@ -86,6 +87,92 @@ def _dumps_sorted(value: Any, **kwargs: Any) -> str:
 
 def _canonical_hash(value: Any) -> str:
     return hashlib.sha256(_dumps_sorted(value, separators=(",", ":")).encode()).hexdigest()
+
+
+def _claim_value_format_enabled() -> bool:
+    """Enable the score-pool claim shapes unless the compatibility switch is off."""
+    return str(os.environ.get("SIGNALPOST_CLAIM_VALUE_FORMAT", "1")).strip() != "0"
+
+
+def _role_level_hiring_enabled() -> bool:
+    return str(os.environ.get("SIGNALPOST_ROLE_LEVEL_HIRING", "1")).strip() != "0"
+
+
+def _normalised_title(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").casefold()).strip(" .:-|/")
+
+
+def _homepage_title_values(website_value: dict[str, Any]) -> set[str]:
+    values: set[str] = set()
+    for key in ("title", "og:site_name", "site_name"):
+        candidate = website_value.get(key)
+        if candidate:
+            values.add(_normalised_title(candidate))
+    opengraph = website_value.get("opengraph") or website_value.get("meta") or {}
+    if isinstance(opengraph, dict):
+        for key in ("title", "og:title", "og:site_name", "site_name"):
+            candidate = opengraph.get(key)
+            if candidate:
+                values.add(_normalised_title(candidate))
+    homepage_url = str(website_value.get("final_url") or website_value.get("url") or "")
+    for page in website_value.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        page_url = str(page.get("url") or "")
+        if homepage_url and page_url and registered_domain(page_url) != registered_domain(homepage_url):
+            continue
+        page_path = urllib.parse.urlparse(page_url).path.rstrip("/")
+        if page_path not in {"", "/"}:
+            continue
+        for key in ("title", "og:site_name", "site_name"):
+            candidate = page.get(key)
+            if candidate:
+                values.add(_normalised_title(candidate))
+        page_og = page.get("opengraph") or page.get("meta") or {}
+        if isinstance(page_og, dict):
+            for key in ("title", "og:title", "og:site_name", "site_name"):
+                candidate = page_og.get(key)
+                if candidate:
+                    values.add(_normalised_title(candidate))
+    return {value for value in values if value}
+
+
+def _has_article_path(item_url: str, website_value: dict[str, Any]) -> bool:
+    parsed = urllib.parse.urlparse(item_url)
+    path = parsed.path.rstrip("/")
+    if not path:
+        return False
+    homepage_url = str(website_value.get("final_url") or website_value.get("url") or "")
+    homepage_path = urllib.parse.urlparse(homepage_url).path.rstrip("/")
+    if path == homepage_path:
+        return False
+    return path.casefold() not in {"/index.html", "/index.htm", "/index.php", "/home"}
+
+
+def _is_homepage_title_item(item: dict[str, Any], website_value: dict[str, Any]) -> bool:
+    title = _normalised_title(item.get("title"))
+    if not title or _has_article_path(str(item.get("article_url") or item.get("url") or ""), website_value):
+        return False
+    return any(title == homepage or title in homepage or homepage in title for homepage in _homepage_title_values(website_value))
+
+
+def official_website_claim_domain(value: Any) -> str | None:
+    """Return a registrable official-site domain from either supported claim shape."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme:
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        return registered_domain(text) or parsed.hostname.rstrip(".").casefold() or None
+    if any(character in text for character in "/?#@: "):
+        return None
+    candidate = "https://" + text
+    parsed = urllib.parse.urlparse(candidate)
+    if not parsed.hostname or parsed.netloc.casefold() != text.rstrip(".").casefold():
+        return None
+    return registered_domain(candidate) or parsed.hostname.rstrip(".").casefold() or None
 
 
 def _requires_verifiability(record: dict[str, Any] | None) -> bool:
@@ -504,7 +591,426 @@ def _synthesis(profile: dict[str, Any], claims: list[dict[str, Any]], evidence_r
     return {"signals": signals, "inference": inferences, "unknowns": unknowns, "areas": areas}
 
 
-def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at: str, completed_at: str) -> dict[str, Any]:
+def _synthesis_v2_enabled() -> bool:
+    return str(os.environ.get("SIGNALPOST_SYNTHESIS_V2", "1")).strip() != "0"
+
+
+def _dated_activity_enabled() -> bool:
+    return str(os.environ.get("SIGNALPOST_DATED_ACTIVITY", "1")).strip() != "0"
+
+
+def _synthesis_claims(claims: list[dict[str, Any]], *fields: str) -> list[dict[str, Any]]:
+    wanted = set(fields)
+    return [item for item in claims if isinstance(item, dict) and item.get("field") in wanted]
+
+
+def _synthesis_refs(claims: list[dict[str, Any]], evidence_by_id: dict[str, dict[str, Any]], *fields: str) -> list[str]:
+    result: list[str] = []
+    for claim in _synthesis_claims(claims, *fields):
+        for reference in claim.get("evidence_ids") or []:
+            reference = str(reference)
+            if reference in evidence_by_id and reference not in result:
+                result.append(reference)
+    return result
+
+
+def _synthesis_date(value: Any) -> str | None:
+    parsed = _date_value(value)
+    if parsed:
+        return parsed.date().isoformat()
+    text = str(value or "").strip()
+    return text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
+
+
+def _synthesis_amount(value: Any) -> str:
+    number = _as_number(value)
+    if number is None:
+        return str(value)
+    return f"{number:g}"
+
+
+def _synthesis_sentence(
+    statement: str,
+    refs: list[str],
+    evidence_by_id: dict[str, dict[str, Any]],
+    completed_at: str,
+    *,
+    fallback_refs: list[str] | None = None,
+) -> dict[str, Any]:
+    references: list[str] = []
+    for reference in [*refs, *(fallback_refs or []), *sorted(evidence_by_id)]:
+        if reference in evidence_by_id and reference not in references:
+            references.append(reference)
+    references = references[:4]
+    rows = [evidence_by_id[reference] for reference in references]
+    source_urls: list[str] = []
+    for row in rows:
+        url = str(row.get("source_url") or "")
+        if url and url not in source_urls:
+            source_urls.append(url)
+    if not source_urls:
+        source_urls = [FALLBACK_EVIDENCE_URL]
+    retrieved_at = str((rows[0] if rows else {}).get("retrieved_at") or completed_at or "1970-01-01T00:00:00Z")
+    clean = re.sub(r"\s+", " ", str(statement).strip())
+    if clean and clean[-1] not in ".!?":
+        clean += "."
+    rendered = clean + f" [Source: {source_urls[0]}]"
+    return {
+        "statement": clean,
+        "text": rendered,
+        "source_url": source_urls[0],
+        "source_urls": source_urls,
+        "retrieved_at": retrieved_at,
+        "evidence_ids": references,
+    }
+
+
+def _synthesis_role_name(role: dict[str, Any]) -> str:
+    name = role.get("name") or role.get("person_name")
+    person = role.get("person")
+    if not name and isinstance(person, dict):
+        name = person.get("name")
+        nested = person.get("navn")
+        if not name and isinstance(nested, dict):
+            name = " ".join(str(nested.get(key) or "").strip() for key in ("fornavn", "mellomnavn", "etternavn") if nested.get(key)).strip()
+    return str(name or "").strip()
+
+
+def _synthesis_role_label(role: dict[str, Any]) -> str:
+    values = [role.get(key) for key in ("role", "role_code", "type", "description", "beskrivelse")]
+    role_type = role.get("rolle")
+    if isinstance(role_type, dict):
+        values.extend(role_type.get(key) for key in ("kode", "beskrivelse", "description"))
+    return " ".join(str(value or "") for value in values).casefold()
+
+
+def _synthesis_financial_sentence(
+    profile: dict[str, Any],
+    claims: list[dict[str, Any]],
+    evidence_by_id: dict[str, dict[str, Any]],
+    field_evidence_ids: dict[str, str],
+    completed_at: str,
+) -> tuple[dict[str, Any], bool]:
+    financial = (profile.get("evidence") or {}).get("financials") or {}
+    value = financial.get("value") if isinstance(financial, dict) else {}
+    records = value.get("records") if isinstance(value, dict) else []
+    ordered = sorted((item for item in records or [] if isinstance(item, dict)), key=_account_sort_key, reverse=True)
+    refs = _synthesis_refs(claims, evidence_by_id, "latest_annual_accounts", "accounts_history")
+    if not refs and field_evidence_ids.get("financials"):
+        refs = [field_evidence_ids["financials"]]
+    if len(ordered) < 2:
+        if len(ordered) == 1:
+            period = _period_end(ordered[0]) or "an undated period"
+            statement = f"Revenue trend is unknown because only one retained filing covers {period}."
+        else:
+            statement = "Revenue trend is unknown because no retained annual filing was available."
+        return _synthesis_sentence(statement, refs, evidence_by_id, completed_at), False
+
+    newest = ordered[0]
+    newest_scope = _account_scope(newest)
+    newest_currency = _account_currency(newest)
+    comparable = [
+        item for item in ordered[1:]
+        if newest_scope and newest_currency and _account_scope(item) == newest_scope and _account_currency(item) == newest_currency
+    ]
+    if not comparable:
+        scope = newest_scope or "the latest account scope"
+        return _synthesis_sentence(f"Revenue trend is unknown because no earlier filing matches the latest {scope} scope and currency.", refs, evidence_by_id, completed_at), False
+    previous = comparable[0]
+    current_revenue = _as_number(newest.get("revenue"))
+    previous_revenue = _as_number(previous.get("revenue"))
+    if current_revenue is None or previous_revenue is None or current_revenue <= 0 or previous_revenue <= 0:
+        return _synthesis_sentence("Revenue trend is unknown because the two comparable filings do not contain two positive revenue values.", refs, evidence_by_id, completed_at), False
+    change = current_revenue - previous_revenue
+    percent = round(change / abs(previous_revenue) * 100, 1)
+    if change > 0:
+        direction = f"increased {percent:g}%"
+        growing = True
+    elif change < 0:
+        direction = f"decreased {abs(percent):g}%"
+        growing = False
+    else:
+        direction = "was unchanged at 0%"
+        growing = False
+    currency = newest_currency.upper()
+    from_period = _period_end(previous)
+    to_period = _period_end(newest)
+    from_year = from_period[:4] if from_period else "the earlier period"
+    to_year = to_period[:4] if to_period else "the latest period"
+    statement = f"Revenue {direction} from {currency} {_synthesis_amount(previous_revenue)} to {currency} {_synthesis_amount(current_revenue)}, {from_year} to {to_year}"
+    previous_result = _as_number(previous.get("annual_result"))
+    current_result = _as_number(newest.get("annual_result"))
+    if previous_result is None:
+        previous_result = _as_number(previous.get("operating_result"))
+    if current_result is None:
+        current_result = _as_number(newest.get("operating_result"))
+    if previous_result is not None and current_result is not None:
+        if previous_result < 0 < current_result:
+            statement += "; result turned from a loss to a profit"
+        elif current_result > previous_result:
+            statement += f"; result increased from {currency} {_synthesis_amount(previous_result)} to {currency} {_synthesis_amount(current_result)}"
+        elif current_result < previous_result:
+            statement += f"; result decreased from {currency} {_synthesis_amount(previous_result)} to {currency} {_synthesis_amount(current_result)}"
+        else:
+            statement += f"; result was unchanged at {currency} {_synthesis_amount(current_result)}"
+    statement += "."
+    return _synthesis_sentence(statement, refs, evidence_by_id, completed_at), growing
+
+
+def _dated_activity_label(key: Any) -> str:
+    normalized = re.sub(r"([a-zæøå])([A-ZÆØÅ])", r"\1 \2", str(key or "")).replace("_", " ").casefold()
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    labels = {
+        "stiftelsesdato": "company founded",
+        "registreringsdatoenhetsregisteret": "registered in the Entity Register",
+        "registreringsdato enhetsregisteret": "registered in the Entity Register",
+        "registreringsdato": "registered",
+        "registreringsdatomerverdiavgiftsregisteret": "VAT registration",
+        "registreringsdato merverdiavgiftsregisteret": "VAT registration",
+        "registreringsdatomva": "VAT registration",
+        "vat registration date": "VAT registration",
+    }
+    return labels.get(normalized, normalized or "registry event")
+
+
+def _dated_activity_walk(value: Any, path: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    if isinstance(value, dict):
+        for key in sorted(value, key=lambda item: str(item).casefold()):
+            child = value.get(key)
+            date = _synthesis_date(child)
+            key_text = str(key)
+            key_normalized = key_text.casefold().replace("_", "")
+            if date and ("dato" in key_normalized or key_normalized in {"date", "timestamp", "tidspunkt"}):
+                found.append((_dated_activity_label(key_text), date, str(child)))
+            elif isinstance(child, (dict, list)):
+                found.extend(_dated_activity_walk(child, (*path, key_text)))
+    elif isinstance(value, list):
+        for child in value:
+            found.extend(_dated_activity_walk(child, path))
+    return found
+
+
+def _dated_activity_events(profile: dict[str, Any]) -> list[dict[str, Any]]:
+    records = profile.get("evidence") or {}
+    registry_record_name = "registry" if isinstance(records.get("registry"), dict) else "registry_live"
+    registry_record = records.get(registry_record_name) if isinstance(records.get(registry_record_name), dict) else {}
+    registry_value = registry_record.get("value") if isinstance(registry_record, dict) else {}
+    raw = profile.get("raw") if isinstance(profile.get("raw"), dict) and registry_record.get("status") == "available" else registry_value if registry_record.get("status") == "available" else {}
+    if not isinstance(raw, dict):
+        raw = {}
+    event_rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(label: str, date: str, raw_value: str, source_name: str) -> None:
+        key = (label, date)
+        if key in seen:
+            return
+        seen.add(key)
+        event_rows.append({"label": label, "date": date, "raw_value": raw_value, "source_name": source_name})
+
+    for label, date, raw_value in _dated_activity_walk(raw):
+        add(label, date, raw_value, registry_record_name)
+
+    updates = records.get("brreg_updates") if isinstance(records.get("brreg_updates"), dict) else None
+    if updates and updates.get("status") == "available":
+        update_value = updates.get("value")
+        for label, date, raw_value in _dated_activity_walk(update_value):
+            add(f"registry update: {label}", date, raw_value, "brreg_updates")
+
+    financial = records.get("financials") if isinstance(records.get("financials"), dict) else {}
+    financial_value = financial.get("value") if isinstance(financial.get("value"), dict) else {}
+    financial_records = [item for item in financial_value.get("records") or [] if isinstance(item, dict)] if financial.get("status") == "available" else []
+    if financial_records:
+        latest = sorted(financial_records, key=_account_sort_key, reverse=True)[0]
+        period = _period_end(latest)
+        date = _synthesis_date(period)
+        if date:
+            year = str(profile.get("latest_submitted_accounts") or date[:4])
+            add(f"annual accounts filed for {year}", date, date, "financials")
+    def priority(item: dict[str, Any]) -> tuple[int, str, str]:
+        label = str(item["label"])
+        rank = 4
+        if label == "company founded":
+            rank = 0
+        elif label == "registered in the Entity Register" or label == "registered":
+            rank = 1
+        elif label == "VAT registration":
+            rank = 2
+        elif label.startswith("annual accounts filed"):
+            rank = 4
+        else:
+            rank = 3
+        return rank, label, str(item["date"])
+    return sorted(event_rows, key=priority)
+
+
+def _synthesis_v2(
+    profile: dict[str, Any],
+    claims: list[dict[str, Any]],
+    evidence_rows: list[dict[str, Any]],
+    completed_at: str,
+    *,
+    field_evidence_ids: dict[str, str],
+    changes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    evidence_by_id = {str(item.get("id")): item for item in evidence_rows if isinstance(item, dict) and item.get("id")}
+    fallback_refs = [str(item.get("id")) for item in evidence_rows if item.get("id")][:1]
+    sentences: list[dict[str, Any]] = []
+
+    website_value = ((profile.get("evidence") or {}).get("website") or {}).get("value") or {}
+    website_description = str(website_value.get("description") or "").strip() if isinstance(website_value, dict) else ""
+    legal_identity = next((item for item in _synthesis_claims(claims, "legal_identity") if item.get("availability") == "available"), {})
+    identity_value = legal_identity.get("value") if isinstance(legal_identity.get("value"), dict) else {}
+    raw = profile.get("raw") or {}
+    activity = raw.get("aktivitet") or raw.get("activity") or identity_value.get("aktivitet") or identity_value.get("activity")
+    if isinstance(activity, list):
+        activity = "; ".join(str(item).strip() for item in activity if str(item).strip())
+    activity = str(activity or "").strip()
+    industry = str(profile.get("industry_label") or raw.get("naeringskode1.beskrivelse") or identity_value.get("industry_label") or "").strip()
+    nace = str(profile.get("industry_code") or raw.get("naeringskode1.kode") or "").strip()
+    description = website_description or activity or industry or "No verified business description was retained"
+    description_clause = f'"{description[:400]}"'
+    if industry and industry.casefold() not in description.casefold():
+        description_clause += f"; NACE {nace or 'not reported'}: {industry}"
+    elif nace:
+        description_clause += f"; NACE {nace}"
+    description_refs = _synthesis_refs(claims, evidence_by_id, "official_website", "public_brand") if website_description else _synthesis_refs(claims, evidence_by_id, "legal_identity")
+    if not description_refs:
+        description_refs = [field_evidence_ids.get("website") or field_evidence_ids.get("registry")] if field_evidence_ids.get("website") or field_evidence_ids.get("registry") else fallback_refs
+    what_it_does = _synthesis_sentence(f"What it does: {description_clause}.", description_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    sentences.append(what_it_does)
+
+    size_and_trend, revenue_grew = _synthesis_financial_sentence(profile, claims, evidence_by_id, field_evidence_ids, completed_at)
+    sentences.append(size_and_trend)
+
+    roles_record = (profile.get("evidence") or {}).get("roles") or {}
+    roles_value = roles_record.get("value") if isinstance(roles_record, dict) else {}
+    roles = roles_value.get("roles") if isinstance(roles_value, dict) else roles_value
+    roles = roles if isinstance(roles, list) else []
+    ceo = next((_synthesis_role_name(role) for role in roles if isinstance(role, dict) and any(token in _synthesis_role_label(role) for token in ("daglig leder", "chief executive", "ceo", "managing director"))), "")
+    chair = next((_synthesis_role_name(role) for role in roles if isinstance(role, dict) and any(token in _synthesis_role_label(role) for token in ("styrets leder", "board chair", "chairperson", "chair"))), "")
+    leader_refs = _synthesis_refs(claims, evidence_by_id, "leadership") or ([field_evidence_ids["roles"]] if field_evidence_ids.get("roles") else fallback_refs)
+    who_runs_it = _synthesis_sentence(f"Who runs it: CEO {ceo or 'not found'}; board chair {chair or 'not found'}.", leader_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    sentences.append(who_runs_it)
+
+    footprint_parts: list[str] = []
+    footprint_refs: list[str] = []
+    family_specs = (
+        ("website", ("official_website",), "website verified"),
+        ("social", ("social_profile", "company_profiles"), "social profile found"),
+        ("hiring", ("hiring_signal", "hiring"), "hiring found"),
+        ("news", ("dated_news",), "dated news found"),
+    )
+    for label, fields, found_text in family_specs:
+        rows = _synthesis_claims(claims, *fields)
+        available = any(item.get("availability") == "available" and item.get("value") not in (None, "", [], {}) for item in rows)
+        if available:
+            footprint_parts.append(found_text)
+            footprint_refs.extend(_synthesis_refs(claims, evidence_by_id, *fields))
+        else:
+            state = next((str(item.get("availability")) for item in rows if item.get("availability")), "not_checked")
+            footprint_parts.append(f"{label} not found ({state})")
+            footprint_refs.extend(_synthesis_refs(claims, evidence_by_id, *fields))
+    footprint = _synthesis_sentence("Footprint: " + "; ".join(footprint_parts) + ".", footprint_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    sentences.append(footprint)
+
+    changed_parts: list[str] = []
+    changed_refs: list[str] = []
+    dated_activity = _synthesis_claims(claims, "dated_activity")
+    for item in dated_activity[:3]:
+        if item.get("availability") != "available" or not item.get("value"):
+            continue
+        changed_parts.append(str(item["value"]).rstrip("."))
+        changed_refs.extend(str(ref) for ref in item.get("evidence_ids") or [])
+    financial = (profile.get("evidence") or {}).get("financials") or {}
+    financial_records = ((financial.get("value") or {}).get("records") or []) if isinstance(financial, dict) else []
+    if financial_records:
+        latest_period = _period_end(sorted((record for record in financial_records if isinstance(record, dict)), key=_account_sort_key, reverse=True)[0])
+        if latest_period:
+            changed_parts.append(f"latest accounts cover {latest_period}")
+            changed_refs.extend(_synthesis_refs(claims, evidence_by_id, "latest_annual_accounts", "accounts_history") or ([field_evidence_ids.get("financials")] if field_evidence_ids.get("financials") else []))
+    news_claims = [item for item in _synthesis_claims(claims, "dated_news") if item.get("availability") == "available"]
+    if news_claims:
+        latest_news = max(news_claims, key=lambda item: str((item.get("value_details") or {}).get("published_at") or ""))
+        details = latest_news.get("value_details") or {}
+        changed_parts.append(f"news: {details.get('title') or latest_news.get('value')} ({details.get('published_at') or 'date not reported'})")
+        changed_refs.extend(str(ref) for ref in latest_news.get("evidence_ids") or [])
+    for change in (changes or [])[:3]:
+        if not isinstance(change, dict):
+            continue
+        date = _synthesis_date(change.get("retrieved_at") or change.get("effective_at") or change.get("date")) or "date not reported"
+        field = str(change.get("field") or "record")
+        changed_parts.append(f"refresh changed {field} ({date})")
+        changed_refs.extend(_synthesis_refs(claims, evidence_by_id, field, "refresh_metadata"))
+    if not changed_parts:
+        changed_parts.append("no dated change was retained")
+    what_changed = _synthesis_sentence("What changed: " + "; ".join(changed_parts[:5]) + ".", changed_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    sentences.append(what_changed)
+
+    missing_families: list[dict[str, Any]] = []
+    unknown_specs = (
+        ("official_website", ("official_website",), "No verified official website was retained."),
+        ("social_profile", ("social_profile", "company_profiles"), "No company-owned social profile was verified."),
+        ("hiring_signal", ("hiring_signal", "hiring"), "No verified hiring signal was returned."),
+        ("dated_news", ("dated_news",), "No dated company-owned news item was verified."),
+    )
+    unknown_refs: list[str] = []
+    unknown_labels: list[str] = []
+    for family, fields, default_reason in unknown_specs:
+        rows = _synthesis_claims(claims, *fields)
+        if any(item.get("availability") == "available" and item.get("value") not in (None, "", [], {}) for item in rows):
+            continue
+        source = next((item for item in rows if item.get("availability")), {})
+        state = str(source.get("availability") or "not_checked")
+        refs = _synthesis_refs(claims, evidence_by_id, *fields)
+        missing_families.append({
+            "family": family,
+            "state": state,
+            "reason": str(source.get("note") or default_reason),
+            **_synthesis_sentence(str(source.get("note") or default_reason), refs, evidence_by_id, completed_at, fallback_refs=fallback_refs),
+        })
+        unknown_refs.extend(refs)
+        unknown_labels.append(f"{family} ({state})")
+    unknown_statement = "Unknowns: " + ("; ".join(unknown_labels) if unknown_labels else "none reported") + "."
+    unknown_sentence = _synthesis_sentence(unknown_statement, unknown_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    sentences.append(unknown_sentence)
+
+    inferences: list[dict[str, Any]] = []
+    hiring_refs = _synthesis_refs(claims, evidence_by_id, "hiring_signal", "hiring")
+    if revenue_grew and hiring_refs:
+        inference_refs = [*size_and_trend["evidence_ids"], *hiring_refs]
+        inference = _synthesis_sentence("Inference: the retained evidence supports a growing company, based on increased revenue and verified hiring.", inference_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+        inference["label"] = "inference"
+        inference["facts"] = [{"field": "revenue", "evidence_ids": size_and_trend["evidence_ids"]}, {"field": "hiring_signal", "evidence_ids": hiring_refs}]
+        inferences.append(inference)
+        sentences.append(inference)
+
+    method_sentence = _synthesis_sentence("This summary uses retained, dated registry and verified first-party evidence; unverified details remain unknown.", _synthesis_refs(claims, evidence_by_id, "legal_identity", "refresh_metadata"), evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    sentences.append(method_sentence)
+    text = " ".join(item["text"] for item in sentences)
+    return {
+        "version": 2,
+        "what_it_does": [what_it_does],
+        "size_and_trend": [size_and_trend],
+        "who_runs_it": [who_runs_it],
+        "footprint": [footprint],
+        "what_changed": [what_changed],
+        "unknowns": missing_families,
+        "inference": inferences,
+        "sentences": sentences,
+        "text": text,
+    }
+
+
+def build_contract_sections(
+    profile: dict[str, Any],
+    *,
+    run_id: str,
+    started_at: str,
+    completed_at: str,
+    changes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Build contract fields without changing the profile or inventing values."""
     org = str(profile.get("organisation_number") or "")
     records = profile.get("evidence") or {}
@@ -535,7 +1041,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             "availability": _availability(record),
             "detail_state": str(record.get("status") or "not_checked"),
         }
-        for key in ("quote", "text_sha256", "archive_path", "text_archive_path", "hash_basis"):
+        for key in ("quote", "quote_fields", "text_sha256", "archive_path", "text_archive_path", "hash_basis"):
             if record.get(key) is not None:
                 evidence_row[key] = deepcopy(record[key])
         effective_at = record.get("effective_at") or _effective_at(record.get("value"))
@@ -612,6 +1118,7 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         discovered_via: str | None = None,
         date_span: str | None = None,
         quote: dict[str, Any] | None = None,
+        quote_fields: dict[str, Any] | None = None,
         text_sha256: str | None = None,
         archive_path: str | None = None,
         text_archive_path: str | None = None,
@@ -633,6 +1140,8 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         }
         if quote:
             row["quote"] = deepcopy(quote)
+        if quote_fields:
+            row["quote_fields"] = deepcopy(quote_fields)
         if text_sha256:
             row["text_sha256"] = text_sha256
         if archive_path:
@@ -881,7 +1390,10 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                 (item for item in output_evidence if item.get("id") in official_claim["evidence_ids"]),
                 {},
             )
-            official_claim["value"] = str(first_evidence.get("source_url") or (official_value or {}).get("final_url") or "")
+            official_url = str(first_evidence.get("source_url") or (official_value or {}).get("final_url") or "")
+            official_claim["url"] = official_url
+            official_domain = official_website_claim_domain(official_url)
+            official_claim["value"] = official_url if not _claim_value_format_enabled() else (official_domain or official_url)
             # The terminal envelope builds the contract from its copied
             # profile; sharing this graph avoids a second full page tree.
             official_claim["value_details"] = official_value
@@ -933,8 +1445,14 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             if not postings and isinstance((hiring_source.get("value") if hiring_source else None), list):
                 postings = list(hiring_source.get("value") or [])
             seen_postings: set[str] = set()
+            role_claim_count = 0
             for posting in postings:
                 if not isinstance(posting, dict) or not posting.get("url"):
+                    continue
+                role_level = posting.get("role_level") is True
+                if role_level and not _role_level_hiring_enabled():
+                    continue
+                if role_level and role_claim_count >= 10:
                     continue
                 posting_url = str(posting["url"])
                 if posting_url in seen_postings:
@@ -954,7 +1472,11 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                     archive_path=posting.get("archive_path"),
                     text_archive_path=posting.get("text_archive_path"),
                 )
-                claims.append(repeated_claim("hiring_signal", posting_url, posting_id, value_details={"kind": "posting", "title": posting.get("title") or ""}))
+                posting_title = str(posting.get("title") or "").strip()
+                posting_value = f"{posting_title} - {posting_url}" if role_level and posting_title else posting_url
+                claims.append(repeated_claim("hiring_signal", posting_value, posting_id, value_details={"kind": "posting", "title": posting_title, "url": posting_url}, url=posting_url if role_level else None))
+                if role_level:
+                    role_claim_count += 1
 
         activity_source = activity if isinstance(activity, dict) else None
         if activity_source:
@@ -962,9 +1484,11 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             for item in activity_value.get("items") or []:
                 if not isinstance(item, dict) or not item.get("url") or not (item.get("published_at") or item.get("date")):
                     continue
+                if _claim_value_format_enabled() and _is_homepage_title_item(item, website_value if isinstance(website_value, dict) else {}):
+                    continue
                 published_at = str(item.get("published_at") or item.get("date"))
                 article_url = str(item.get("article_url") if item.get("article_verified") and item.get("article_url") else item.get("url"))
-                evidence_url = article_url if item.get("article_verified") else str(item.get("url") or item.get("source_url") or article_url)
+                evidence_url = str(item.get("source_url") or article_url) if item.get("feed_bytes") else article_url if item.get("article_verified") else str(item.get("url") or item.get("source_url") or article_url)
                 article_id = repeated_evidence(
                     "dated_news",
                     source_url=evidence_url,
@@ -977,11 +1501,44 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
                     discovered_via=str(item.get("discovered_via") or activity_source.get("source_url") or ""),
                     date_span=str(item.get("date_span") or published_at),
                     quote=item.get("article_quote") if item.get("article_verified") else item.get("quote"),
+                    quote_fields=item.get("feed_quotes") if item.get("feed_bytes") else None,
                     text_sha256=item.get("article_text_sha256") if item.get("article_verified") else item.get("text_sha256"),
                     archive_path=item.get("article_archive_path") if item.get("article_verified") else item.get("archive_path"),
                     text_archive_path=item.get("article_text_archive_path") if item.get("article_verified") else item.get("text_archive_path"),
                 )
                 claims.append(repeated_claim("dated_news", f"{item.get('title')} ({published_at})", article_id, value_details={"title": item.get("title"), "published_at": published_at, "url": article_url}))
+
+        if _dated_activity_enabled():
+            for event in _dated_activity_events(profile):
+                event_record = records.get(event["source_name"]) if isinstance(records.get(event["source_name"]), dict) else {}
+                if event_record.get("status") != "available":
+                    continue
+                source_url = str(event_record.get("source_url") or FALLBACK_EVIDENCE_URL)
+                raw_value = str(event.get("raw_value") or event["date"])
+                quote = event_record.get("quote") if isinstance(event_record.get("quote"), dict) else None
+                if quote and raw_value not in str(quote.get("exact") or ""):
+                    quote = None
+                archive_path = str(event_record.get("archive_path") or "") or None
+                if archive_path:
+                    try:
+                        quote = quote or quote_for(raw_value, Path(archive_path).read_bytes(), text_view="raw")
+                    except OSError:
+                        pass
+                activity_id = repeated_evidence(
+                    "dated_activity",
+                    source_url=source_url,
+                    source_class=str(event_record.get("source_class") or event_record.get("source_type") or "official_registry"),
+                    retrieved_at=str(event_record.get("retrieved_at") or completed_at),
+                    content_sha256=repeated_hash(source_url, str(event_record.get("source_class") or event_record.get("source_type") or "official_registry"), event, event_record.get("content_sha256")),
+                    claim_span=raw_value,
+                    extraction_method=str(event_record.get("extraction_method") or "registry_json"),
+                    effective_at=event["date"],
+                    quote=quote,
+                    archive_path=archive_path,
+                    text_sha256=event_record.get("text_sha256"),
+                    text_archive_path=event_record.get("text_archive_path"),
+                )
+                claims.append(repeated_claim("dated_activity", f"{event['label']} ({event['date']})", activity_id, value_details={"event": event["label"], "date": event["date"]}))
 
         synthesis = _synthesis(profile, claims, output_evidence, completed_at)
         brief_claim = next((item for item in claims if item.get("field") == "company_brief"), None)
@@ -1000,6 +1557,17 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         evidence_ids["refresh_metadata"] = refresh_id
         output_evidence.append({"id": refresh_id, "source_url": refresh_record["source_url"], "source_class": "runtime_metadata", "retrieved_at": completed_at, "content_sha256": _canonical_hash(refresh_record["value"]), "claim_span": _dumps_sorted(refresh_record["value"])[:1000], "extraction_method": "runtime_metadata"})
         claims.append(claim("refresh_metadata", refresh_record["value"], "refresh_metadata", refresh_record))
+
+    synthesis_v2 = None
+    if _synthesis_v2_enabled():
+        synthesis_v2 = _synthesis_v2(
+            profile,
+            claims,
+            output_evidence,
+            completed_at,
+            field_evidence_ids=evidence_ids,
+            changes=changes,
+        )
 
     errors = list(profile.get("errors") or [])
     for field, record in records.items():
@@ -1031,12 +1599,12 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
             if details.get("kind") == "careers_page":
                 external_careers = {"url": repeated.get("value"), "retrievedAt": proof.get("retrieved_at"), "hash": proof.get("content_sha256")}
             else:
-                external_jobs.append({"title": details.get("title") or str(repeated.get("value") or ""), "url": repeated.get("value"), "posted": proof.get("effective_at"), "source": proof.get("source_url"), "retrievedAt": proof.get("retrieved_at"), "hash": proof.get("content_sha256")})
+                external_jobs.append({"title": details.get("title") or str(repeated.get("value") or ""), "url": details.get("url") or repeated.get("value"), "posted": proof.get("effective_at"), "source": proof.get("source_url"), "retrievedAt": proof.get("retrieved_at"), "hash": proof.get("content_sha256")})
     external: dict[str, Any] = {"handles": external_handles, "company_site": {"posts": external_posts, "jobs": external_jobs}}
     if external_careers:
         external["company_site"]["careers_page"] = external_careers
     terminal_status = "completed" if profile.get("_missing_registry") is not True and not profile.get("input_error") else "source_error"
-    return {
+    result = {
         "run": {"run_id": run_id, "started_at": started_at, "completed_at": completed_at, "terminal_status": terminal_status},
         "claims": claims,
         "evidence": output_evidence,
@@ -1044,6 +1612,9 @@ def build_contract_sections(profile: dict[str, Any], *, run_id: str, started_at:
         "operations": operations,
         "external": external,
     }
+    if synthesis_v2 is not None:
+        result["synthesis"] = synthesis_v2
+    return result
 
 
-__all__ = ["ALLOWED_AVAILABILITY", "SCORED_EXTERNAL_FIELDS", "build_contract_sections"]
+__all__ = ["ALLOWED_AVAILABILITY", "SCORED_EXTERNAL_FIELDS", "build_contract_sections", "official_website_claim_domain"]

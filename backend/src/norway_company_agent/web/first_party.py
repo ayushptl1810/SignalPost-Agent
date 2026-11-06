@@ -9,6 +9,13 @@ from typing import Any
 
 from ..core.orgnumber import digits_only, extract_org_numbers
 from ..core.text import fold_tokens
+from .name_index import (
+    domain_owner_guard,
+    distinctive_name_tokens,
+    name_key,
+    registry_name_key_count,
+    unique_name_proof_enabled,
+)
 from .discovery import BLOCKED_DISCOVERY_HOSTS
 from .website import normalize_homepage, registered_domain
 
@@ -694,6 +701,111 @@ def _identity_evidence_text(website: dict[str, Any]) -> str:
     return " ".join(str(part or "") for part in parts)
 
 
+def _visible_page_text(website: dict[str, Any]) -> str:
+    """Return bounded rendered text used for the unique-name proof.
+
+    URL strings, JSON-LD and structured identifiers are intentionally excluded:
+    the proof must be present in text a visitor could see on the fetched
+    homepage or one of the already bounded secondary pages.
+    """
+    value = website.get("value") or {}
+    parts: list[Any] = [
+        value.get("title"),
+        value.get("description"),
+        value.get("h1"),
+        value.get("main_text_excerpt"),
+        value.get("identity_text_excerpt"),
+    ]
+    for page in value.get("pages") or []:
+        if isinstance(page, dict):
+            parts.extend([
+                page.get("title"),
+                page.get("description"),
+                page.get("h1"),
+                page.get("main_text_excerpt"),
+                page.get("identity_text_excerpt"),
+            ])
+    return " ".join(str(part or "") for part in parts)
+
+
+def _unique_name_domain_proof(
+    profile: dict[str, Any],
+    website: dict[str, Any],
+    *,
+    candidate_source: str | None,
+    final_domain: str,
+    page_numbers: set[str],
+    signals: dict[str, Any],
+    identity: dict[str, Any],
+    related: dict[str, Any],
+    precision: dict[str, Any],
+    safe: bool,
+) -> dict[str, Any]:
+    """Evaluate the registry-backed proof without replacing any existing gate."""
+    result: dict[str, Any] = {
+        "enabled": unique_name_proof_enabled(),
+        "eligible": False,
+        "name_key": name_key(profile.get("name")),
+        "name_tokens": distinctive_name_tokens(profile.get("name")),
+        "domain": final_domain,
+        "reason": None,
+    }
+    if not result["enabled"]:
+        result["reason"] = "switch_disabled"
+        return result
+    if not str(candidate_source or "").startswith("name_"):
+        result["reason"] = "not_name_derived"
+        return result
+    tokens = result["name_tokens"]
+    if not tokens or len("".join(tokens)) < 5:
+        result["reason"] = "distinctive_name_too_short"
+        return result
+    key_count = registry_name_key_count(profile.get("name"))
+    result["key_count"] = key_count
+    if key_count != 1:
+        result["reason"] = "name_key_not_unique"
+        return result
+    if not final_domain.endswith(".no"):
+        result["reason"] = "domain_not_no"
+        return result
+    label = final_domain[: -len(".no")].split(".", 1)[-1]
+    compact_label = label.replace("-", "")
+    compact_name = "".join(tokens)
+    if compact_label not in {compact_name, compact_name + "as"}:
+        result["reason"] = "domain_label_not_full_distinctive_name"
+        return result
+    requested_url = str((website.get("value") or {}).get("requested_url") or website.get("source_url") or "")
+    requested_domain = registered_domain(requested_url)
+    if requested_domain != final_domain:
+        result["reason"] = "redirect_to_other_registrable_domain"
+        return result
+    visible_tokens = set(_tokens(_visible_page_text(website)))
+    if not all(token in visible_tokens for token in tokens):
+        result["reason"] = "distinctive_name_not_visible"
+        return result
+    own_number = digits_only(profile.get("organisation_number"))
+    if page_numbers - {own_number}:
+        result["reason"] = "other_organisation_number_on_page"
+        return result
+    if not safe:
+        result["reason"] = "existing_identity_or_safety_gate_failed"
+        return result
+    if related.get("related_only"):
+        result["reason"] = "related_or_group_site"
+        return result
+    if precision.get("foreign_presenting") or precision.get("foreign_veto"):
+        result["reason"] = "foreign_site"
+        return result
+    if any(signals.get(key) for key in (
+        "blocked_host", "directory_marker", "listing_path_marker", "third_party_marker", "parking_marker",
+        "group_related_only", "contradicted", "three_or_more_org_numbers", "delegated_contact",
+    )):
+        result["reason"] = "existing_site_veto"
+        return result
+    result.update({"eligible": True, "proof": "unique_legal_name_domain", "reason": None})
+    return result
+
+
 def _precision_corroboration(
     profile: dict[str, Any],
     website: dict[str, Any],
@@ -824,6 +936,12 @@ def final_website_publish_gate(
     own_org_number_on_page = bool(organisation_number and organisation_number in page_numbers)
     first_party_signals = first_party.get("signals") or {}
     g4_signals = g4.get("g4_signals") or {}
+    identity_proofs = identity.get("proofs") or []
+    unique_name_proof = bool(
+        g4_signals.get("unique_legal_name_domain")
+        or "unique_legal_name_domain" in identity_proofs
+        or identity.get("proof") == "unique_legal_name_domain"
+    )
     precision = _precision_corroboration(profile, website, text, first_party_signals)
     proof = dict(precision.get("proof") or {})
     registry_declared = g4_signals.get("registry_declared") or {}
@@ -834,6 +952,7 @@ def final_website_publish_gate(
         "email": bool(proof.get("registry_email") or registry_declared.get("registry_email_domain_match") or registry_floor.get("registry_email_domain_match")),
         "address": bool(proof.get("registry_street") or first_party_signals.get("address_match") or g4_signals.get("registered_street_and_postcode") or registry_declared.get("address_match") or registry_floor.get("address_match")),
     }
+    corroboration["unique_name_domain"] = unique_name_proof
     has_registry_corroboration = any(corroboration.values())
     foreign_entity_form = bool(FOREIGN_ENTITY_FORM_RE.search(text))
     reasons: list[str] = []
@@ -853,6 +972,7 @@ def final_website_publish_gate(
         "org_number_on_page": own_org_number_on_page,
         "page_organisation_numbers": sorted(page_numbers),
         "foreign_entity_form": foreign_entity_form,
+        "unique_legal_name_domain": unique_name_proof,
         "corroboration": corroboration,
         "has_registry_corroboration": has_registry_corroboration,
         "reasons": reasons,
@@ -883,6 +1003,10 @@ def assess_g4_ownership(
     related = detect_related_only_site(profile, website)
     signals = base.get("signals") or {}
     identity = (website.get("value") or {}).get("identity_assessment") or {}
+    final_domain = registered_domain(str((website.get("value") or {}).get("final_url") or website.get("source_url") or ""))
+    page_numbers_for_guard = set(extract_org_numbers(g4_text))
+    page_numbers_for_guard.update(digits_only(number) for number in identity.get("page_organisation_numbers") or [] if digits_only(number))
+    registry_domain_owner_guard = domain_owner_guard(profile, final_domain, page_numbers_for_guard)
     precision = _precision_guard(
         profile,
         website,
@@ -908,6 +1032,7 @@ def assess_g4_ownership(
         and not signals.get("third_party_marker")
         and not signals.get("three_or_more_org_numbers")
         and not signals.get("parking_marker")
+        and not registry_domain_owner_guard.get("blocked")
         and (own_org_evidence or not signals.get("delegated_contact"))
     )
     identity_score = float(identity.get("score") or 0.0)
@@ -929,7 +1054,6 @@ def assess_g4_ownership(
         )
         and signals.get("other_page_organisation_numbers", 0) < 3
     )
-    final_domain = registered_domain(str((website.get("value") or {}).get("final_url") or website.get("source_url") or ""))
     name_postcode_domain_match = _name_postcode_domain_matches_legal_name(profile, final_domain)
     would_publish_name_postcode = bool(
         candidate_source == "name_derived_no"
@@ -941,6 +1065,34 @@ def assess_g4_ownership(
     )
     branch_site = _place_qualifier_missing_from_domain(profile, final_domain, _place, _municipality)
     would_publish_name_postcode = would_publish_name_postcode and not branch_site
+    unique_name_proof = _unique_name_domain_proof(
+        profile,
+        website,
+        candidate_source=candidate_source,
+        final_domain=final_domain,
+        page_numbers=page_numbers_for_guard,
+        signals=signals,
+        identity=identity,
+        related=related,
+        precision=precision,
+        safe=safe,
+    )
+    if unique_name_proof.get("eligible"):
+        proofs = list(identity.get("proofs") or [])
+        if "unique_legal_name_domain" not in proofs:
+            proofs.append("unique_legal_name_domain")
+        identity["proofs"] = proofs
+        identity["proof"] = "unique_legal_name_domain"
+        precision = {
+            **precision,
+            "blocked": bool(precision.get("group_or_brand") or precision.get("foreign_veto")),
+            "zero_corroboration": False,
+            "corroboration": {**(precision.get("corroboration") or {}), "unique_name_domain": True, "has_corroboration": True},
+            "reasons": [
+                reason for reason in precision.get("reasons") or []
+                if reason not in {"no_org_number_or_independent_registry_corroboration", "first_party_insufficient_without_registry_proof"}
+            ],
+        }
     # Search results are only nominations, but a live .no homepage can use the
     # same conservative name+postcode rule as the audited name-derived route.
     # Keep every existing identity, directory, related-entity, delegated-contact,
@@ -968,6 +1120,8 @@ def assess_g4_ownership(
         rule = "g4_registry_tie"
     elif registry_exact_identity:
         rule = "g4_registry_exact_identity"
+    elif unique_name_proof.get("eligible"):
+        rule = "unique_legal_name_domain"
     elif allow_name_postcode and would_publish_name_postcode and name_postcode_guard:
         rule = "g4_name_derived_postcode"
     elif allow_name_postcode and would_publish_search_fill_name_postcode and name_postcode_guard:
@@ -1004,18 +1158,21 @@ def assess_g4_ownership(
         "gate": "g4",
         "rule": rule,
         "evidence_span": _g4_evidence_span(g4_text, name_match=name_match, address_match=address_match, registry_tie=registry_tie, registry_exact_identity=registry_exact_identity or exact_org_number),
-        "g4_signals": {"legal_name_all_tokens": name_match, "registered_street_and_postcode": address_match, "registered_postcode": postcode_match, "registry_candidate_tie": registry_tie, "registry_exact_identity": registry_exact_identity, "exact_org_number": exact_org_number, "registry_declared": registry_declared, "registry_declared_floor": registry_declared_floor, "related_only": bool(related.get("related_only")), "registered_person_match": _registered_person_match(profile, g4_text), "name_postcode_domain_match": name_postcode_domain_match, "name_postcode_guard": name_postcode_guard},
+        "g4_signals": {"legal_name_all_tokens": name_match, "registered_street_and_postcode": address_match, "registered_postcode": postcode_match, "registry_candidate_tie": registry_tie, "registry_exact_identity": registry_exact_identity, "exact_org_number": exact_org_number, "registry_declared": registry_declared, "registry_declared_floor": registry_declared_floor, "related_only": bool(related.get("related_only")), "registered_person_match": _registered_person_match(profile, g4_text), "name_postcode_domain_match": name_postcode_domain_match, "name_postcode_guard": name_postcode_guard, "unique_legal_name_domain": bool(unique_name_proof.get("eligible")), "unique_name_proof": unique_name_proof, "registry_domain_owner_guard": registry_domain_owner_guard},
         "would_publish_name_postcode": would_publish_name_postcode,
         "would_publish_search_fill_name_postcode": would_publish_search_fill_name_postcode,
         "would_publish_registry_floor": bool(registry_declared_floor.get("publishable")),
-        "related_only": related,
+        "related_only": ({**related, "related_only": True, "reason": registry_domain_owner_guard.get("reason"), "domain": final_domain} if registry_domain_owner_guard.get("blocked") else related),
         "precision_guard": precision,
     }
     if rule == "g4_registry_declared":
         result["published_url"] = registry_declared.get("declared_url") or (website.get("value") or {}).get("final_url")
     elif rule == "g4_registry_declared_floor":
         result["published_url"] = (website.get("value") or {}).get("final_url") or website.get("source_url")
-    if not result["publishable"] and (related.get("related_only") or precision.get("group_or_brand")):
+    if not result["publishable"] and registry_domain_owner_guard.get("blocked"):
+        result["status"] = "related_entity"
+        result["reasons"] = [str(registry_domain_owner_guard.get("reason"))]
+    elif not result["publishable"] and (related.get("related_only") or precision.get("group_or_brand")):
         result["status"] = "related_entity"
         result["reasons"] = list(precision.get("reasons") or [str(related.get("reason"))])
     elif not result["publishable"] and precision.get("blocked"):

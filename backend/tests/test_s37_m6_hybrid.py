@@ -117,7 +117,7 @@ def test_hybrid_keeps_starter_core_and_passes_both_checkers() -> None:
     assert {key: hybrid[key] for key in starter} == starter
     assert set(hybrid) == {
         "run_id", "organisation_number", "state", "started_at", "completed_at", "modules", "profile",
-        "run", "claims", "evidence", "source_snapshots", "errors", "changes", "availability", "legal_name", "operations",
+        "run", "claims", "evidence", "source_snapshots", "errors", "changes", "availability", "legal_name", "operations", "synthesis",
     }
     assert check_rows([hybrid], shape) == []
     report = contract_check.check_contract([hybrid], 1)

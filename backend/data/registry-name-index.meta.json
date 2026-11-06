@@ -1,0 +1,17 @@
+{
+  "active_entity_count": 2031973,
+  "artifact": "data/registry-name-index.json.gz",
+  "built_at": "2026-11-06T17:22:53.978932Z",
+  "domain_count": 132753,
+  "input": "data/brreg-enheter.csv",
+  "input_rows": 1176725,
+  "input_sha256": "8483831efe73d873460e4c6765c98f46a1937a59b763c074ea32a6d2e657bc70",
+  "name_key_count": 1150152,
+  "organisation_count": 2031973,
+  "output_sha256": "d20d920be9d59b2eb7b45d0c0ea64d5911426865a7951c81cfabaa71111ec1ad",
+  "schema": 1,
+  "skipped_rows": 12309,
+  "underenhet_rows": 867557,
+  "underunits": "data/brreg-underenheter.json.gz",
+  "underunits_sha256": "2ea481ba8054740b5e5fa2dbe6d2411652a90e9b2f995a794a3ad94d9b922b9c"
+}

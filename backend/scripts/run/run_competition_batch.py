@@ -1094,14 +1094,16 @@ def stream_output_snapshot(
                         org = str(row["organisation_number"])
                         profile = state.get(org) or _run_incomplete_profile(profiles_by_org.get(org) or {"organisation_number": org}, requested_modules)
                     _write_jsonl_row(profile_handle, profile)
+                    envelope_changes = (changes_by_org or {}).get(str(row.get("organisation_number") or ""), [])
                     envelope = terminal_envelope(
                         profile,
                         run_id=run_id,
                         modules=requested_modules,
                         started_at=started_at,
                         completed_at=completed_at,
+                        changes=envelope_changes,
                     )
-                    envelope["changes"] = (changes_by_org or {}).get(envelope["organisation_number"], [])
+                    envelope["changes"] = envelope_changes
                     _stream_validation_add(summary, envelope)
                     if shape == "full":
                         _write_jsonl_row(output_handle, envelope)
@@ -1439,14 +1441,18 @@ def _enrich_and_attach_site_facts(
     return profile, profile.get("run_metrics") or {}, fact_metrics
 
 
-def _safe_official_modules(profile: dict, modules: set[str]) -> tuple[dict[str, dict], list, list[dict]]:
+def _safe_official_modules(profile: dict, modules: set[str], *, include_updates: bool = False) -> tuple[dict[str, dict], list, list[dict]]:
     """Fetch each official module independently so one fault cannot erase a row."""
     records: dict[str, dict] = {}
     metrics: list = []
     errors: list[dict] = []
     for module in sorted(modules):
         try:
-            module_records, module_metrics = fetch_official_modules(profile["organisation_number"], {module})
+            module_records, module_metrics = fetch_official_modules(
+                profile["organisation_number"],
+                {module},
+                include_updates=include_updates and module == "registry_live",
+            )
             records.update(module_records)
             metrics.extend(module_metrics)
         except Exception as exc:  # noqa: BLE001 - a module failure is data, not a batch failure
@@ -1555,7 +1561,14 @@ def build_output_snapshot(
     envelopes = []
     if include_envelopes:
         envelopes = [
-            terminal_envelope(profile, run_id=run_id, modules=requested_modules, started_at=started_at, completed_at=completed_at)
+            terminal_envelope(
+                profile,
+                run_id=run_id,
+                modules=requested_modules,
+                started_at=started_at,
+                completed_at=completed_at,
+                changes=(changes_by_org or {}).get(str(profile.get("organisation_number") or ""), []),
+            )
             for profile in ordered_profiles
         ]
         for envelope in envelopes:
@@ -2105,7 +2118,8 @@ def main() -> None:
             profile["errors"] = [{"module": "batch", "kind": "run_budget_exhausted", "detail": "hard stop at 95% of global run budget"}]
             profile["run_metrics"] = {"requests": 0, "bytes": 0, "latencies_ms": [], "failure_kind": "budget_exhausted"}
             return profile, profile["run_metrics"]
-        records, metrics, module_errors = _safe_official_modules(profile, fetch_modules)
+        include_brreg_updates = str(os.environ.get("SIGNALPOST_BRREG_UPDATES", "0")).strip() == "1" and budget_phase() == "open"
+        records, metrics, module_errors = _safe_official_modules(profile, fetch_modules, include_updates=include_brreg_updates)
         profile["evidence"].update(records)
         profile.setdefault("errors", []).extend(module_errors)
         if site_egress_breaker.tripped:

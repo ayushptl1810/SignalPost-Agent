@@ -25,6 +25,7 @@ NAME_DOMAIN_LOOKUP_LIMIT = 6
 NAME_DOMAIN_STOPWORDS = set(LEGAL_AND_GENERIC) - {"og", "and"}
 NAME_DOMAIN_GENERIC = set(CORE_NAME_DOMAIN_GENERIC)
 NAME_CANDIDATE_REFINEMENTS_ENV = "SIGNALPOST_NAME_CANDIDATES"
+EXTRA_NAME_SLUGS_ENV = "SIGNALPOST_EXTRA_SLUGS"
 # A single generic word is not a useful company-domain discriminator.  Keep this
 # list intentionally conservative: a distinctive one-word legal name still gets
 # its bounded DNS-first attempt, while obvious category words do not.
@@ -40,6 +41,12 @@ COMMON_ONE_WORD_NAME_TOKENS = frozenset({
 def name_candidate_refinements_enabled() -> bool:
     """Return whether the S43 name-guess precision refinements are enabled."""
     return str(os.environ.get(NAME_CANDIDATE_REFINEMENTS_ENV, "1")).strip() != "0"
+
+
+def extra_name_slugs_enabled(env: dict[str, str] | None = None) -> bool:
+    """Return whether the bounded S52 fallback slugs are enabled."""
+    values = env if env is not None else os.environ
+    return str(values.get(EXTRA_NAME_SLUGS_ENV, "1")).strip() != "0"
 
 
 def _resolves(host: str) -> dict[str, Any]:
@@ -185,7 +192,7 @@ def name_domain_variants(name: Any, *, include_com: bool = False) -> list[str]:
         # before the longer permutations so the six-domain cap does not hide it.
         short_acronyms = [
             ascii_fold(token)
-            for token in re.findall(r"(?<![A-Za-z])([A-Z]{2,4})(?![A-Za-z])", str(name or ""))
+            for token in re.findall(r"(?<![^\W\d_])([A-Z]{2,4})(?![^\W\d_])", str(name or ""))
             if ascii_fold(token) not in NAME_DOMAIN_STOPWORDS
         ]
         for acronym in dict.fromkeys(short_acronyms):
@@ -214,6 +221,15 @@ def name_domain_variants(name: Any, *, include_com: bool = False) -> list[str]:
                 altered_distinctive = [canonical[position] for position in distinctive_positions]
                 altered_distinctive[distinctive_positions.index(index)] = alternative
                 add_forms(altered_distinctive)
+    if extra_name_slugs_enabled() and len(distinctive) >= 2:
+        joined_distinctive = "".join(distinctive)
+        joined_as = joined_distinctive + "as"
+        if 4 <= len(joined_as) <= 40:
+            slugs.append(joined_as)
+        if len(distinctive) >= 3:
+            first_last = distinctive[0] + distinctive[-1]
+            if 4 <= len(first_last) <= 40:
+                slugs.append(first_last)
     unique = list(dict.fromkeys(slugs))
     if include_com:
         distinctive_enough = bool(distinctive and (len(distinctive) == 1 or len("".join(distinctive)) >= 9))

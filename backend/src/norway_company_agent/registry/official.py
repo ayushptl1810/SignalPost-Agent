@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+import os
 from typing import Any, Callable
 
 from ..core.evidence import evidence
@@ -20,6 +21,7 @@ BRREG_SUBUNITS = "https://data.brreg.no/enhetsregisteret/api/underenheter?overor
 BRREG_ACCOUNTS = "https://data.brreg.no/regnskapsregisteret/regnskap/{org}"
 BRREG_ACCOUNT_YEARS = "https://data.brreg.no/regnskapsregisteret/regnskap/aarsregnskap/kopi/{org}/aar"
 BRREG_ACCOUNT_PDF = "https://data.brreg.no/regnskapsregisteret/regnskap/aarsregnskap/kopi/{org}/{year}"
+BRREG_UPDATES = "https://data.brreg.no/enhetsregisteret/api/oppdateringer/enheter?organisasjonsnummer={org}"
 
 _history_lock = threading.Lock()
 _history_last_request = 0.0
@@ -190,9 +192,17 @@ def _classified(field: str, source_type: str, result: FetchResult, value: Any = 
     return evidence(field, "source_error", source_type, result.url, note=result.error, content_sha256=result.content_sha256, retrieved_at=result.retrieved_at, effective_at=result.effective_at)
 
 
-def fetch_official_modules(org: str, modules: set[str], fetcher: Callable[[str], FetchResult] = fetch_json) -> tuple[dict[str, Any], list[FetchResult]]:
+def fetch_official_modules(
+    org: str,
+    modules: set[str],
+    fetcher: Callable[[str], FetchResult] = fetch_json,
+    *,
+    include_updates: bool | None = None,
+) -> tuple[dict[str, Any], list[FetchResult]]:
     records: dict[str, Any] = {}
     metrics: list[FetchResult] = []
+    if include_updates is None:
+        include_updates = str(os.environ.get("SIGNALPOST_BRREG_UPDATES", "0")).strip() == "1"
     endpoints = {
         "registry_live": (BRREG_ENTITY.format(org=org), "official_registry_live"),
         "financials": (BRREG_ACCOUNTS.format(org=org), "official_annual_accounts"),
@@ -210,4 +220,9 @@ def fetch_official_modules(org: str, modules: set[str], fetcher: Callable[[str],
         if result.status == 200:
             normalized = normalize_entity(result.body) if module == "registry_live" else normalize_financials(result.body) if module == "financials" else normalize_financial_history(result.body, org) if module == "financial_history" else normalize_roles(result.body) if module == "roles" else normalize_locations(result.body) if module == "locations" else result.body
         records[module] = _classified(module, source_type, result, value=normalized)
+        if module == "registry_live" and include_updates:
+            updates_url = BRREG_UPDATES.format(org=org)
+            updates_result = fetcher(updates_url)
+            metrics.append(updates_result)
+            records["brreg_updates"] = _classified("brreg_updates", "official_registry_live", updates_result, value=updates_result.body if updates_result.status == 200 else None)
     return records, metrics
