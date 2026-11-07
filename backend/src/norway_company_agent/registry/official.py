@@ -23,6 +23,24 @@ BRREG_ACCOUNT_YEARS = "https://data.brreg.no/regnskapsregisteret/regnskap/aarsre
 BRREG_ACCOUNT_PDF = "https://data.brreg.no/regnskapsregisteret/regnskap/aarsregnskap/kopi/{org}/{year}"
 BRREG_UPDATES = "https://data.brreg.no/enhetsregisteret/api/oppdateringer/enheter?organisasjonsnummer={org}"
 
+_ENTITY_DATE_FIELDS = (
+    "stiftelsesdato",
+    "registreringsdatoEnhetsregisteret",
+    "registreringsdatoForetaksregisteret",
+    "registreringsdatoMerverdiavgiftsregisteret",
+    "registreringsdatoMerverdiavgiftsregisteretEnhetsregisteret",
+    "registreringsdatoStiftelsesregisteret",
+    "vedtektsdato",
+    "fravalgRevisjonBeslutningsDato",
+    "fravalgRevisjonDato",
+    "oppstartsdato",
+    "underAvviklingDato",
+    "tvangsavviklingDato",
+    "konkursdato",
+    "sistEndret",
+    "sistOppdatert",
+)
+
 _history_lock = threading.Lock()
 _history_last_request = 0.0
 
@@ -161,7 +179,7 @@ def normalize_locations(body: Any) -> dict[str, Any]:
 
 def normalize_entity(body: Any) -> dict[str, Any]:
     body = body if isinstance(body, dict) else {}
-    return {
+    normalized = {
         "organisation_number": body.get("organisasjonsnummer"),
         "name": body.get("navn"),
         "legal_form": _get(body, "organisasjonsform", "kode"),
@@ -174,6 +192,13 @@ def normalize_entity(body: Any) -> dict[str, Any]:
         "postal_address": body.get("postadresse"),
         "latest_submitted_accounts": body.get("sisteInnsendteAarsregnskap"),
     }
+    # Keep the bounded date subset needed by the deterministic activity walk.
+    # _classified still hashes and quotes the original response body.
+    normalized.update({key: body[key] for key in _ENTITY_DATE_FIELDS if key in body})
+    capital = body.get("kapital")
+    if isinstance(capital, dict) and "innfortDato" in capital:
+        normalized["kapital"] = {"innfortDato": capital["innfortDato"]}
+    return normalized
 
 
 def _classified(field: str, source_type: str, result: FetchResult, value: Any = None) -> dict[str, Any]:

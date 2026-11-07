@@ -427,6 +427,12 @@ def role_level_hiring_enabled(env: Mapping[str, str] | None = None) -> bool:
     return str(values.get("SIGNALPOST_ROLE_LEVEL_HIRING", "1")).strip() != "0"
 
 
+def role_title_precision_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Reject generic ATS labels and board URLs from role-level claims."""
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_ROLE_TITLE_PRECISION", "1")).strip() != "0"
+
+
 def _careers_one_hop_link(url: str, label: Any = "") -> bool:
     parsed = urllib.parse.urlparse(str(url or ""))
     path = urllib.parse.unquote(parsed.path or "")
@@ -1016,6 +1022,8 @@ def _job_from_jsonld(
     url = urllib.parse.urljoin(page_url, str(node.get("url") or page_url))
     if not _job_url_allowed(page_url, url):
         return None
+    if role_title_precision_enabled() and _job_url_is_non_role_target(url):
+        return None
     # A third-party JSON-LD posting is not evidence from the employer page. ATS
     # links are handled separately as links from the verified careers page.
     if not _same_site(page_url, url):
@@ -1027,6 +1035,8 @@ def _job_from_jsonld(
         location = _location_text(location)
     title = _clean_job_title(node.get("title") or node.get("name"))
     if not title or _job_title_is_non_vacancy_leadership_message(title) or _job_title_is_greeting_or_leader_message(title):
+        return None
+    if role_title_precision_enabled() and not _role_title_allowed(title, company_name):
         return None
     posted = parse_date(node.get("datePosted"))
     closing = parse_date(node.get("validThrough"))
@@ -1051,7 +1061,142 @@ def _location_text(value: Any) -> str:
 
 
 APPLY_MARKERS = re.compile(r"(?:søknadsfrist|tiltredelse|stillingsprosent|apply\s+now)", re.I)
-ATS_GENERIC_LABELS = {"les mer", "read more", "søk her", "søke her", "apply", "apply now", "view job", "se stilling"}
+ATS_GENERIC_LABELS = {
+    "les mer", "read more", "søk her", "søke her", "apply", "apply now", "view job", "se stilling",
+}
+ROLE_TITLE_GENERIC_RE = re.compile(
+    r"^(?:se\s+(?:andre\s+)?jobber(?:\s+hos\b.*)?|se\s+alle(?:\s+.*)?|view\s+all(?:\s+.*)?|"
+    r"ledige\s+stillinger(?:\s+.*)?|jobb\s+hos\s+oss(?:\s+.*)?|what\s+we\s+do)$",
+    re.I,
+)
+ROLE_HEADING_INFORMATION_RE = re.compile(
+    r"^(?:slik\s+s[øo]ker\s+du|søknadsprosess|hvordan\s+s[øo]ke|hvorfor\s+jobbe|"
+    r"jobbe\s+hos\b|møt\b|våre\s+verdier\b|medarbeider(?:historier)?\b|"
+    r"ansatthistorie(?:r)?\b|rekrutteringsmiddag\b|karrieredag\b|event\b|webinar\b|"
+    r"open\s+house\b|bedriftspresentasjon\b|meet\s+us\b|life\s+at\b)",
+    re.I,
+)
+ROLE_APPLY_AFFORDANCE_RE = re.compile(
+    r"\b(?:søk\s+(?:på\s+)?stillingen|søk\s+nå|send\s+søknad|apply(?:\s+now)?|søknadsfrist)\b",
+    re.I,
+)
+ROLE_BOARD_PATH_SEGMENTS = frozenset({"companies"})
+ROLE_ROOT_PATH_SEGMENTS = frozenset({
+    "career", "careers", "karriere", "jobb", "jobs", "rekruttering", "stillinger", "stilling",
+    "ledige-stillinger", "ledigestillinger", "ledige-stillingar", "jobb-hos-oss", "job-hos-oss", "join-us", "work-with-us",
+})
+
+
+def _job_url_is_non_role_target(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except (TypeError, ValueError):
+        return True
+    segments = [urllib.parse.unquote(part).casefold() for part in parsed.path.split("/") if part]
+    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    if any(segment in ROLE_BOARD_PATH_SEGMENTS for segment in segments):
+        return True
+    if "page" in query:
+        return True
+    return bool(segments and segments[-1] in ROLE_ROOT_PATH_SEGMENTS)
+
+
+def _job_url_is_posting_page(url: str) -> bool:
+    if _job_url_is_non_role_target(url):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except (TypeError, ValueError):
+        return False
+    segments = [urllib.parse.unquote(part).casefold() for part in parsed.path.split("/") if part]
+    if not segments:
+        return False
+    return any(segment in ROLE_ROOT_PATH_SEGMENTS for segment in segments[:-1]) or _is_recognized_ats_url(url)
+
+
+def _role_title_matches_company(title: str, company_name: str) -> bool:
+    if not company_name:
+        return False
+    return _normalized_job_title(title) == _normalized_job_title(company_name) or _stem_tokens(title) == _stem_tokens(company_name)
+
+
+def _role_title_allowed(title: str, company_name: str = "") -> bool:
+    cleaned = _clean_job_title(title)
+    normalized = _normalized_job_title(cleaned)
+    if len(cleaned.strip()) < 4 or not normalized:
+        return False
+    if normalized in ATS_GENERIC_LABELS or _is_navigation_job_title(cleaned) or ROLE_TITLE_GENERIC_RE.fullmatch(normalized):
+        return False
+    if _role_title_matches_company(cleaned, company_name):
+        return False
+    return True
+
+
+def _distinctive_brand_tokens(value: Any) -> set[str]:
+    generic = {"as", "asa", "company", "group", "inc", "ltd", "llc", "limited"}
+    return {token for token in _job_title_tokens(value) if len(token) >= 3 and token not in generic}
+
+
+def _posting_brand_tokens(company_name: str, company_domain: str) -> set[str]:
+    tokens = _distinctive_brand_tokens(company_name)
+    try:
+        registered = safe_web.registered_domain(company_domain)
+    except (TypeError, ValueError):
+        registered = ""
+    domain_label = str(registered or "").split(".", 1)[0]
+    return tokens | _distinctive_brand_tokens(domain_label)
+
+
+def _strip_posting_brand_suffix(title: str, company_name: str, company_domain: str) -> str:
+    match = re.match(r"^(.+?)\s*(?:\||–|—|\s+-\s+)\s*([^|–—-]+)$", title)
+    if not match:
+        return title
+    base, suffix = (_clean_job_title(part) for part in match.groups())
+    suffix_tokens = _distinctive_brand_tokens(suffix)
+    if suffix_tokens & _posting_brand_tokens(company_name, company_domain):
+        return base
+    return ""
+
+
+def _posting_page_has_apply_affordance(soup: BeautifulSoup) -> bool:
+    if soup.find("form") is not None:
+        return True
+    for node in soup.select("a[href], button, input[type='submit'], input[type='button']"):
+        text = " ".join(node.get_text(" ", strip=True).split())
+        href = str(node.get("href") or "").casefold()
+        value = str(node.get("value") or "")
+        if href.startswith("mailto:") and "søknad" in f"{href} {text}".casefold():
+            return True
+        if ROLE_APPLY_AFFORDANCE_RE.search(f"{text} {value}"):
+            return True
+    return False
+
+
+def _posting_page_title(
+    soup: BeautifulSoup,
+    company_name: str = "",
+    company_domain: str = "",
+) -> str:
+    if not _posting_page_has_apply_affordance(soup):
+        return ""
+    candidates: list[str] = []
+    heading = soup.select_one("h1")
+    if heading:
+        candidates.append(heading.get_text(" ", strip=True))
+    for selector in ('meta[property="og:title"]', "title"):
+        node = soup.select_one(selector)
+        if node:
+            candidates.append(node.get("content") if node.name == "meta" else node.get_text(" ", strip=True))
+    for candidate in candidates:
+        cleaned = _clean_job_title(candidate)
+        cleaned = _strip_posting_brand_suffix(cleaned, company_name, company_domain)
+        if not cleaned or ROLE_HEADING_INFORMATION_RE.search(_normalized_job_title(cleaned)):
+            continue
+        if not (_has_job_title_cue(cleaned) or _job_title_tokens(cleaned) & JOB_ROLE_WORDS):
+            continue
+        if _role_title_allowed(cleaned, company_name):
+            return cleaned
+    return ""
 
 
 def _ats_platform(url: str) -> str:
@@ -1066,13 +1211,19 @@ def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None =
     role_level = role_level_hiring_enabled()
     jobs = [item for node in _jsonld_values(json_ld) if (item := _job_from_jsonld(node, url, as_of=as_of, company_name=company_name, organisation_number=organisation_number, company_domain=company_domain))]
     for anchor in soup.select("a[href]")[:300]:
+        if anchor.find_parent(["nav", "header", "footer"]):
+            continue
         target = urllib.parse.urljoin(url, str(anchor.get("href") or ""))
         if not _is_recognized_ats_url(target):
+            continue
+        if role_title_precision_enabled() and _job_url_is_non_role_target(target):
             continue
         title = _clean_job_title(anchor.get_text(" ", strip=True))
         if _job_title_is_label_or_place(title) or title.casefold() in ATS_GENERIC_LABELS:
             previous = anchor.find_all_previous(["h2", "h3", "h4"], limit=1)
             title = _clean_job_title(previous[0].get_text(" ", strip=True) if previous else "")
+        if role_title_precision_enabled() and not _role_title_allowed(title, company_name):
+            continue
         if title and not _is_navigation_job_title(title) and _job_title_is_ats_posting(title) and not _job_path_is_editorial(target):
             jobs.append({"title": title, "location": "", "posted": None, "effective_at": None, "closing": None, "url": target, "platform": _ats_platform(target), "claim_span": _claim_span(title, ""), "source_class": "company_owned", "extraction_method": "html_text_span", "role_level": role_level})
     # Off a careers page, a generic article/li card is a job only when it links to a job-shaped URL
@@ -1098,6 +1249,8 @@ def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None =
         target = urllib.parse.urljoin(url, str(href or url))
         if not _job_url_allowed(url, target) or _job_path_is_editorial(target):
             continue
+        if role_title_precision_enabled() and _job_url_is_non_role_target(target):
+            continue
         posted = parse_date(text)
         closing = None
         if posted and date.fromisoformat(posted) > (as_of or datetime.now(timezone.utc).date()):
@@ -1115,6 +1268,10 @@ def parse_jobs_html(html: str | bytes, url: str, *, soup: BeautifulSoup | None =
                 if posted and posted > (as_of or datetime.now(timezone.utc).date()).isoformat():
                     posted, closing = None, posted
                 jobs.append({"title": title, "location": "", "posted": posted, "effective_at": posted, "closing": closing, "url": url, "claim_span": _claim_span(title, visible), "source_class": "company_owned", "extraction_method": "html_text_span", "role_level": role_level})
+    if role_level and role_title_precision_enabled() and _job_url_is_posting_page(url):
+        posting_title = _posting_page_title(soup, company_name, company_domain)
+        if posting_title and not _job_url_is_non_role_target(url):
+            jobs.append({"title": posting_title, "location": "", "posted": None, "effective_at": None, "closing": None, "url": url, "claim_span": _claim_span(posting_title, ""), "source_class": "company_owned", "extraction_method": "html_posting_heading", "role_level": True})
     selectors = soup.select("article, li, [class*='job'], [class*='stilling'], [class*='career']")
     return [_attach_source_proof(item, html, html=True) for item in _dedupe_jobs(jobs)], bool(json_ld or selectors or _job_page_is_career_url(url))
 
@@ -2501,7 +2658,7 @@ def attach_site_facts(profile: dict[str, Any], facts: dict[str, Any]) -> dict[st
 
 
 __all__ = [
-    "ACTIVITY_TERMS", "CAREER_TERMS", "attach_site_facts", "enrich_site_facts", "role_level_hiring_enabled",
+    "ACTIVITY_TERMS", "CAREER_TERMS", "attach_site_facts", "enrich_site_facts", "role_level_hiring_enabled", "role_title_precision_enabled",
     "extract_company_brief", "extract_site_facts", "parse_activity_feed", "parse_activity_wp_json",
     "parse_activity_html", "parse_date", "parse_datetime", "parse_jobs_html", "parse_sitemap_activity", "parse_sitemap_article_urls", "parse_sitemap_career_urls",
     "suppress_unverified_site_facts",

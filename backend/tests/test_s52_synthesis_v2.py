@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import sys
 from pathlib import Path
@@ -57,6 +58,21 @@ def _envelope(profile: dict) -> dict:
     )
 
 
+def _bare_profile_with_generic_registry_rule() -> dict:
+    return {
+        "organisation_number": "912345678",
+        "name": "Kitech AS",
+        "evidence": {
+            "registry": _record("registry", {"name": "Kitech AS"}, "https://data.brreg.no/enhetsregisteret/api/enheter/912345678"),
+            "accounting_obligation": _record(
+                "accounting_obligation",
+                {"obligation": "unknown"},
+                "https://www.brreg.no/en/submission-of-annual-accounts/reporting-obligations-to-the-register-of-company-accounts/who-has-an-accounting-obligation/",
+            ),
+        },
+    }
+
+
 def test_s52_synthesis_v2_is_sourced_and_reports_financial_direction() -> None:
     profile = _profile(
         filings=[
@@ -68,7 +84,7 @@ def test_s52_synthesis_v2_is_sourced_and_reports_financial_direction() -> None:
 
     trend = synthesis["size_and_trend"][0]["statement"]
     assert "increased 6.6%" in trend
-    assert "NOK 1000 to NOK 1066" in trend
+    assert "NOK 1,000 to NOK 1,066" in trend
     assert "loss to a profit" in trend
     assert 2 <= len(synthesis["size_and_trend"][0]["evidence_ids"])
     assert 60 <= len(synthesis["text"].split()) <= 120
@@ -92,3 +108,115 @@ def test_s52_synthesis_v2_switch_restores_legacy_only() -> None:
     with patch.dict(os.environ, {"SIGNALPOST_SYNTHESIS_V2": "0"}, clear=False):
         envelope = _envelope(profile)
     assert "synthesis" not in envelope
+
+
+def test_s52_synthesis_amounts_are_deterministic_and_never_scientific() -> None:
+    profile = _profile(
+        filings=[
+            {"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 46589300, "annual_result": 0},
+            {"period": {"tilDato": "2025-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 46150700, "annual_result": -12345678.9},
+        ]
+    )
+    envelope = _envelope(profile)
+    brief = next(claim for claim in envelope["claims"] if claim["field"] == "company_brief")["value"]
+    rendered = json.dumps({"synthesis": envelope["synthesis"], "company_brief": brief}, ensure_ascii=False)
+
+    assert "NOK 46.6 million" in rendered
+    assert "NOK -12.3 million" in rendered
+    assert "NOK 0" in rendered
+    assert "e+" not in rendered.casefold()
+    assert "e-" not in rendered.casefold()
+
+
+def test_s52_synthesis_number_format_switch_restores_legacy_rendering() -> None:
+    profile = _profile(
+        filings=[
+            {"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 46589300},
+            {"period": {"tilDato": "2025-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 46150700},
+        ]
+    )
+    with patch.dict(os.environ, {"SIGNALPOST_SYNTHESIS_NUMBER_FORMAT": "0"}, clear=False):
+        rendered = json.dumps(_envelope(profile)["synthesis"], ensure_ascii=False)
+    assert "4.61507e+07" in rendered
+
+
+def test_s52_synthesis_citations_stay_inside_claim_evidence_and_registry_fallback() -> None:
+    envelope = _envelope(_profile(filings=[{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 1066}]))
+    evidence_urls = {str(row["source_url"]) for row in envelope["evidence"] if row.get("source_url")}
+    generic_url = "https://www.brreg.no/en/submission-of-annual-accounts/reporting-obligations-to-the-register-of-company-accounts/who-has-an-accounting-obligation/"
+    for sentence in envelope["synthesis"]["sentences"]:
+        assert sentence["source_url"] in evidence_urls
+        assert set(sentence["source_urls"]) <= evidence_urls
+        assert generic_url not in sentence["source_urls"]
+
+    bare = _envelope(_bare_profile_with_generic_registry_rule())
+    registry_url = "https://data.brreg.no/enhetsregisteret/api/enheter/912345678"
+    for sentence in bare["synthesis"]["sentences"]:
+        assert sentence["source_url"] == registry_url
+        assert generic_url not in sentence["source_urls"]
+
+
+def test_s52_synthesis_citation_switch_restores_legacy_fallback() -> None:
+    generic_url = "https://www.brreg.no/en/submission-of-annual-accounts/reporting-obligations-to-the-register-of-company-accounts/who-has-an-accounting-obligation/"
+    with patch.dict(os.environ, {"SIGNALPOST_SYNTHESIS_EVIDENCE_CITATIONS": "0"}, clear=False):
+        envelope = _envelope(_bare_profile_with_generic_registry_rule())
+    assert any(generic_url in sentence["source_urls"] for sentence in envelope["synthesis"]["sentences"])
+
+
+def test_s52c_synthesis_says_not_checked_instead_of_not_found_for_unchecked_family() -> None:
+    envelope = _envelope(_bare_profile_with_generic_registry_rule())
+    footprint = next(sentence["statement"] for sentence in envelope["synthesis"]["sentences"] if sentence["statement"].startswith("Footprint:"))
+    assert "news not checked" in footprint
+    assert "news not found (not_checked)" not in footprint
+
+
+def test_s52c_synthesis_removes_replacement_and_control_characters_from_site_text() -> None:
+    profile = _profile(filings=[{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 100}])
+    profile["evidence"]["website"]["value"]["description"] = "KITECH builds reliable software\x00 for teams\ufffd"
+    envelope = _envelope(profile)
+    statement = envelope["synthesis"]["what_it_does"][0]["statement"]
+    assert "KITECH builds reliable software for teams" in statement
+    assert "\ufffd" not in statement
+    assert "\x00" not in statement
+
+
+def test_s52c_synthesis_omits_unreported_nace_code() -> None:
+    profile = _profile(filings=[{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 100}])
+    profile["industry_code"] = "00.000"
+    profile["industry_label"] = "Uoppgitt"
+    envelope = _envelope(profile)
+    statement = envelope["synthesis"]["what_it_does"][0]["statement"]
+    assert "NACE 00.000" not in statement
+
+
+def test_s52c_synthesis_uses_period_wording_for_unchanged_revenue() -> None:
+    profile = _profile(
+        filings=[
+            {"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 102000},
+            {"period": {"tilDato": "2025-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 102000},
+        ]
+    )
+    envelope = _envelope(profile)
+    statement = envelope["synthesis"]["size_and_trend"][0]["statement"]
+    assert "Revenue was unchanged at NOK 102,000 (2024 to 2025)" in statement
+    assert "unchanged at 0%" not in statement
+
+
+def test_s52c_synthesis_wording_switch_restores_legacy_cosmetics() -> None:
+    profile = _profile(
+        filings=[
+            {"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 102000},
+            {"period": {"tilDato": "2025-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 102000},
+        ]
+    )
+    profile["industry_code"] = "00.000"
+    profile["industry_label"] = "Uoppgitt"
+    profile["evidence"]["website"]["value"]["description"] = "KITECH\x00 text\ufffd"
+    with patch.dict(os.environ, {"SIGNALPOST_SYNTHESIS_WORDING": "0"}, clear=False):
+        bare = _envelope(_bare_profile_with_generic_registry_rule())
+        envelope = _envelope(profile)
+    footprint = next(sentence["statement"] for sentence in bare["synthesis"]["sentences"] if sentence["statement"].startswith("Footprint:"))
+    assert "news not found (not_checked)" in footprint
+    assert "\ufffd" in envelope["synthesis"]["what_it_does"][0]["statement"]
+    assert "NACE 00.000" in envelope["synthesis"]["what_it_does"][0]["statement"]
+    assert "unchanged at 0%" in envelope["synthesis"]["size_and_trend"][0]["statement"]

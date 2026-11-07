@@ -17,6 +17,8 @@ out/
 !/backend/data/website-candidate-seeds.LICENSE.md
 !/backend/data/registry-name-index.json.gz
 !/backend/data/registry-name-index.meta.json
+!/backend/data/overture-website-seeds.json.gz
+!/backend/data/overture-website-seeds.meta.json
 .env
 graphify-out/
 node_modules/

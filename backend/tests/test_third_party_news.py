@@ -76,12 +76,11 @@ def test_different_org_number_and_listing_url_are_rejected() -> None:
     assert report["reason"] == "publisher_identity_gate"
 
 
-def test_each_approved_connector_gets_name_and_org_queries_and_publisher_date_wins() -> None:
-    # Fixture: P3 source rule; both quoted nomination queries are bounded, and
+def test_each_approved_connector_gets_name_query_and_publisher_date_wins() -> None:
+    # Fixture: S53b uses one registered-name nomination query by default, and
     # GDELT/Google dates never replace the publisher's own date.
     assert third_party_news._query_terms(_profile()) == [
         ("registered_name_core", '"signal example"'),
-        ("organisation_number", '"923609016"'),
     ]
     raw = _publisher_html("https://publisher.no/signal-example-office")
     candidate = {
@@ -174,7 +173,7 @@ def test_google_rss_nomination_fetch_uses_owner_approved_search_exception() -> N
     assert calls[0]["honour_robots"] is False
 
 
-@patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"})
+@patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_NEWS_ORGNR_QUERY": "1"})
 def test_rate_limited_connector_opens_after_repeated_failures_but_other_connector_continues() -> None:
     # Fixture: P3 per-connector circuit breaker; a 429 stops that connector's
     # second-stage work but does not disable the other approved source.

@@ -60,6 +60,7 @@ class NetworkPreflightBatchTests(unittest.TestCase):
             self.assertEqual(run_report["network_preflight"], {"passed": False, "error": "offline fixture"})
             self.assertEqual(run_report["envelope_shape"], "hybrid")
             self.assertIsNone(run_report["full_envelope_path"])
+            self.assertEqual(run_report["empty_available_guard"], {"enabled": True, "rows_rewritten": 0})
             self.assertIn("claims", envelopes[0])
             self.assertFalse((root / "envelopes.full.jsonl").exists())
             self.assertTrue(run_report["discovery"]["g4_name_postcode"]["enabled"])

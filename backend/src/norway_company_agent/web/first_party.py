@@ -1078,6 +1078,8 @@ def assess_g4_ownership(
         safe=safe,
     )
     if unique_name_proof.get("eligible"):
+        # Safe only because _unique_name_domain_proof rejects every other veto
+        # signal before returning eligible; add any future veto there too.
         proofs = list(identity.get("proofs") or [])
         if "unique_legal_name_domain" not in proofs:
             proofs.append("unique_legal_name_domain")

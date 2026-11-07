@@ -5,6 +5,7 @@ import argparse
 from copy import deepcopy
 import hashlib
 import json
+import math
 import os
 import resource
 import signal
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
-from norway_company_agent.registry.batch import profile_complete_for_modules, profiles_from_bulk, profiles_from_live_registry, read_organisation_inputs, terminal_envelope, to_hybrid_envelope, to_starter_envelope, validate_envelopes  # noqa: E402
+from norway_company_agent.registry.batch import apply_empty_available_guard, empty_available_guard_enabled, profile_complete_for_modules, profiles_from_bulk, profiles_from_live_registry, read_organisation_inputs, terminal_envelope, to_hybrid_envelope, to_starter_envelope, validate_envelopes  # noqa: E402
 from norway_company_agent.core.evidence import evidence, utc_now  # noqa: E402
 from norway_company_agent.core.operations import percentile  # noqa: E402
 from norway_company_agent.core.refresh import diff_datasets  # noqa: E402
@@ -33,10 +34,11 @@ from norway_company_agent.core.identity import apply_website_identity_gate  # no
 from norway_company_agent.discovery import discover_profile, enforce_domain_uniqueness  # noqa: E402
 from norway_company_agent.discovery.engine import NAME_DERIVED_TIMEOUT, NAME_DERIVED_TOTAL, REGISTRY_TIER_TIMEOUT, REGISTRY_TIER_TOTAL, SEED_CANDIDATE_LIMIT, SEED_CANDIDATE_TIMEOUT, SEED_CANDIDATE_TOTAL, SEED_REEVALUATION_TIMEOUT, SEED_REEVALUATION_TOTAL, _failed_to_not_available_reason  # noqa: E402
 from norway_company_agent.external.nav_jobs import FEED_SOURCE_URL, LIVE_DETAIL_TIMEOUT, MAX_LIVE_ADS_PER_COMPANY, NavFeedClient, collect as collect_nav_jobs, load_index  # noqa: E402
-from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file, load_wikidata_cache  # noqa: E402
+from norway_company_agent.discovery.external_candidates import CANDIDATE_SEED_ENV, DEFAULT_OVERTURE_SEED_PATH, OVERTURE_SEED_ENV, candidate_seed_file_enabled_by_env, fetch_fagfolkguiden_candidate, fetch_wikidata_candidates, load_candidate_seed_file, load_wikidata_cache, overture_seeds_enabled  # noqa: E402
 from norway_company_agent.registry.official import BRREG_ENTITY, fetch_official_modules  # noqa: E402
 from norway_company_agent.web.first_party import assess_first_party_ownership, final_website_publish_gate, shared_registry_phone_counts  # noqa: E402
 from norway_company_agent.web.first_party import _name_postcode_domain_matches_legal_name, assess_g4_ownership  # noqa: E402
+from norway_company_agent.web.candidates import FREEMAIL_DOMAINS  # noqa: E402
 from norway_company_agent.site_facts import attach_site_facts, enrich_site_facts  # noqa: E402
 from norway_company_agent.external.third_party_news import attach_third_party_news, collect_third_party_news, third_party_news_enabled  # noqa: E402
 from norway_company_agent.search.providers import ProviderError, SerperSearchProvider  # noqa: E402
@@ -90,6 +92,31 @@ def _accepted_seed_source_counts(profiles: list[dict[str, Any]]) -> dict[str, in
     return dict(sorted(counts.items()))
 
 
+def _load_candidate_seed_sources(
+    *,
+    discovery_enabled: bool,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any], dict[str, Any], str | None]:
+    """Load Kilde and optional Overture nominations through the shared loader."""
+    seed_path = os.environ.get(CANDIDATE_SEED_ENV, "").strip() or None
+    if not discovery_enabled:
+        seed_candidates, seed_stats = load_candidate_seed_file(None)
+        seed_stats.update({"path": seed_path, "error": "discovery_off_or_website_module_disabled"})
+        _disabled, overture_stats = load_candidate_seed_file("0")
+        overture_stats.update({"path": str(DEFAULT_OVERTURE_SEED_PATH), "error": "discovery_off_or_website_module_disabled", "switch": OVERTURE_SEED_ENV})
+        return seed_candidates, seed_stats, overture_stats, seed_path
+
+    seed_candidates, seed_stats = load_candidate_seed_file()
+    _disabled, overture_stats = load_candidate_seed_file("0")
+    if candidate_seed_file_enabled_by_env() and overture_seeds_enabled():
+        overture_candidates, overture_stats = load_candidate_seed_file(DEFAULT_OVERTURE_SEED_PATH)
+        for org, candidates in overture_candidates.items():
+            seed_candidates.setdefault(org, []).extend(candidates)
+    else:
+        overture_stats["error"] = "disabled"
+    overture_stats["switch"] = OVERTURE_SEED_ENV
+    return seed_candidates, seed_stats, overture_stats, seed_path
+
+
 def resolve_run_budget(flag_value: float | None, env_value: str | None) -> tuple[float | None, str]:
     """Resolve the explicit flag, environment override, or safe default; zero or negative disables it."""
     if flag_value is not None:
@@ -105,6 +132,113 @@ def resolve_transient_retry_enabled(env: Mapping[str, str] | None = None) -> boo
     """Keep the bounded second-pass retry on unless explicitly disabled."""
     values = os.environ if env is None else env
     return str(values.get("SIGNALPOST_RETRY_TRANSIENT", "1")).strip() != "0"
+
+
+def resolve_discovery_priority_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Prioritize bounded discovery by registry-backed site likelihood by default."""
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_DISCOVERY_PRIORITY", "1")).strip() != "0"
+
+
+def _priority_number(value: Any, *, missing: float = -1.0) -> float:
+    if value in (None, "") or isinstance(value, bool):
+        return missing
+    try:
+        number = float(str(value).replace(" ", "").replace(",", "."))
+    except (TypeError, ValueError):
+        return missing
+    return number if math.isfinite(number) else missing
+
+
+def _profile_has_registry_site_signal(profile: dict[str, Any]) -> bool:
+    website = profile.get("website")
+    if isinstance(website, dict):
+        website = website.get("final_url") or website.get("requested_url") or website.get("url")
+    if str(website or "").strip().casefold() not in {"", "none", "null", "-"}:
+        return True
+    raw = profile.get("raw") if isinstance(profile.get("raw"), dict) else {}
+    email = profile.get("email") or profile.get("epostadresse") or raw.get("epostadresse") or raw.get("Epostadresse") or raw.get("epost")
+    email_text = str(email or "").strip().casefold().removeprefix("mailto:")
+    if "@" not in email_text:
+        return False
+    domain = email_text.rsplit("@", 1)[-1].strip().rstrip(".")
+    return bool(domain and domain not in FREEMAIL_DOMAINS)
+
+
+def _profile_registered_employees(profile: dict[str, Any]) -> float:
+    value = profile.get("employees")
+    if value in (None, ""):
+        raw = profile.get("raw") if isinstance(profile.get("raw"), dict) else {}
+        value = raw.get("antallAnsatte") or raw.get("employees")
+    return _priority_number(value)
+
+
+def _record_period_end(record: dict[str, Any]) -> str:
+    period = record.get("period")
+    if isinstance(period, dict):
+        return str(period.get("tilDato") or period.get("til_dato") or period.get("to") or period.get("fraDato") or "")
+    return str(period or "")
+
+
+def _profile_latest_revenue(profile: dict[str, Any]) -> float:
+    records: list[dict[str, Any]] = []
+    evidence = profile.get("evidence") if isinstance(profile.get("evidence"), dict) else {}
+    for field in ("financials", "latest_annual_accounts", "accounts_history"):
+        record = evidence.get(field)
+        value = record.get("value") if isinstance(record, dict) else None
+        if isinstance(value, dict) and isinstance(value.get("records"), list):
+            records.extend(item for item in value["records"] if isinstance(item, dict))
+        elif isinstance(value, dict) and "revenue" in value:
+            records.append(value)
+        elif isinstance(value, list):
+            records.extend(item for item in value if isinstance(item, dict))
+    for record in sorted(records, key=lambda item: (_record_period_end(item), str(item.get("record_id") or "")), reverse=True):
+        revenue = _priority_number(record.get("revenue"), missing=-1.0)
+        if revenue >= 0:
+            return revenue
+    raw = profile.get("raw") if isinstance(profile.get("raw"), dict) else {}
+    for value in (profile.get("latest_revenue"), profile.get("revenue"), raw.get("latest_revenue"), raw.get("revenue"), raw.get("driftsinntekter")):
+        revenue = _priority_number(value, missing=-1.0)
+        if revenue >= 0:
+            return revenue
+    return -1.0
+
+
+def _discovery_priority_entry(profile: dict[str, Any], input_index: int) -> dict[str, Any]:
+    employees = _profile_registered_employees(profile)
+    revenue = _profile_latest_revenue(profile)
+    site_signal = _profile_has_registry_site_signal(profile)
+    return {
+        "registry_website_or_business_email": site_signal,
+        "registered_employees": int(employees) if employees >= 0 and employees.is_integer() else employees if employees >= 0 else None,
+        "latest_revenue": int(revenue) if revenue >= 0 and revenue.is_integer() else revenue if revenue >= 0 else None,
+        "input_index": input_index,
+        "priority_key": [int(site_signal), employees, revenue, -input_index],
+    }
+
+
+def prioritize_discovery_profiles(profiles: list[dict[str, Any]], *, input_order: list[str] | None = None, enabled: bool | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Return a stable worker order while leaving the output/input order untouched."""
+    use_priority = resolve_discovery_priority_enabled() if enabled is None else bool(enabled)
+    order = [str(org) for org in (input_order or [profile.get("organisation_number") for profile in profiles])]
+    index_by_org = {org: index for index, org in enumerate(order)}
+    entries: dict[str, dict[str, Any]] = {}
+    decorated: list[tuple[tuple[float, float, float, int], int, dict[str, Any]]] = []
+    for position, profile in enumerate(profiles):
+        org = str(profile.get("organisation_number") or "")
+        input_index = index_by_org.get(org, len(order) + position)
+        entry = _discovery_priority_entry(profile, input_index)
+        entries[org] = entry
+        sort_key = (-entry["priority_key"][0], -entry["priority_key"][1], -entry["priority_key"][2], input_index)
+        decorated.append((sort_key, position, profile))
+    ordered = [item[2] for item in (sorted(decorated, key=lambda item: item[0]) if use_priority else sorted(decorated, key=lambda item: item[1]))]
+    return ordered, {
+        "enabled": use_priority,
+        "switch": "SIGNALPOST_DISCOVERY_PRIORITY",
+        "policy": ["registry_website_or_business_email", "registered_employees_desc", "latest_revenue_desc", "input_order"],
+        "order": [str(profile.get("organisation_number") or "") for profile in ordered],
+        "keys": {org: entries[org] for org in sorted(entries)},
+    }
 
 
 def resolve_name_postcode_enabled(no_flag: bool, env: Mapping[str, str] | None = None) -> bool:
@@ -1040,6 +1174,7 @@ def _stream_validation_finish(summary: dict[str, Any], expected_count: int) -> d
         "checks": checks,
         "invalid_states": summary["invalid_states"],
         "contract_errors": summary["contract_errors"],
+        "empty_available_guard_rows": int(summary["empty_available_guard_rows"]),
     }
 
 
@@ -1057,6 +1192,7 @@ def stream_output_snapshot(
     completed_at: str,
     changes_by_org: Mapping[str, list[dict]] | None = None,
     release_profiles: bool = False,
+    empty_available_guard_counts: dict[str, int] | None = None,
 ) -> tuple[Path | None, dict[str, Any], int]:
     """Write profiles, envelopes, and the starter sidecar one row at a time.
 
@@ -1081,6 +1217,7 @@ def stream_output_snapshot(
         "contract_blocks_valid": True,
         "invalid_states": [],
         "contract_errors": [],
+        "empty_available_guard_rows": 0,
     }
     try:
         with profile_temp.open("w", encoding="utf-8") as profile_handle, output_temp.open("w", encoding="utf-8") as output_handle:
@@ -1093,6 +1230,10 @@ def stream_output_snapshot(
                     else:
                         org = str(row["organisation_number"])
                         profile = state.get(org) or _run_incomplete_profile(profiles_by_org.get(org) or {"organisation_number": org}, requested_modules)
+                    corrected = apply_empty_available_guard(profile)
+                    summary["empty_available_guard_rows"] += corrected
+                    if empty_available_guard_counts is not None:
+                        empty_available_guard_counts["rows_rewritten"] = int(empty_available_guard_counts.get("rows_rewritten") or 0) + corrected
                     _write_jsonl_row(profile_handle, profile)
                     envelope_changes = (changes_by_org or {}).get(str(row.get("organisation_number") or ""), [])
                     envelope = terminal_envelope(
@@ -1106,14 +1247,19 @@ def stream_output_snapshot(
                     envelope["changes"] = envelope_changes
                     _stream_validation_add(summary, envelope)
                     if shape == "full":
-                        _write_jsonl_row(output_handle, envelope)
+                        published = envelope
                     elif shape == "hybrid":
-                        _write_jsonl_row(output_handle, to_hybrid_envelope(envelope))
+                        published = to_hybrid_envelope(envelope)
                     else:
                         if sidecar_handle is None:
                             raise RuntimeError("starter sidecar handle was not opened")
                         _write_jsonl_row(sidecar_handle, envelope)
-                        _write_jsonl_row(output_handle, to_starter_envelope(envelope, primary_families=primary_families, primary_quotes=primary_quotes))
+                        published = to_starter_envelope(envelope, primary_families=primary_families, primary_quotes=primary_quotes)
+                    projected_corrected = apply_empty_available_guard(published)
+                    summary["empty_available_guard_rows"] += projected_corrected
+                    if empty_available_guard_counts is not None:
+                        empty_available_guard_counts["rows_rewritten"] = int(empty_available_guard_counts.get("rows_rewritten") or 0) + projected_corrected
+                    _write_jsonl_row(output_handle, published)
                     if release_profiles:
                         profile.clear()
                     envelope.clear()
@@ -1773,6 +1919,8 @@ def main() -> None:
             previous_signal_handlers[signum] = signal.getsignal(signum)
             signal.signal(signum, request_abort)
 
+    empty_available_guard_counts = {"rows_rewritten": 0}
+
     # Write a validator-clean provisional file before any snapshot/network work.  If the
     # snapshot URL is blocked or the process is interrupted while it is downloading, the
     # evaluator still has one terminal envelope per input to inspect.
@@ -1795,6 +1943,7 @@ def main() -> None:
         run_id=args.run_id,
         started_at=started_at,
         completed_at=started_at,
+        empty_available_guard_counts=empty_available_guard_counts,
     )
     if not provisional_validation["passed"]:
         print(f"warning: provisional checkpoint validation failed: {provisional_validation}", file=sys.stderr, flush=True)
@@ -1907,12 +2056,9 @@ def main() -> None:
         wikidata_candidates, wikidata_stats = fetch_wikidata_candidates(organisation_inputs)
     else:
         wikidata_stats = {"enabled": False, "requested": len(organisation_inputs), "chunks": 0, "candidates": 0, "error": "discovery_off_or_website_module_disabled"}
-    seed_path = os.environ.get(CANDIDATE_SEED_ENV, "").strip() or None
-    if args.discovery != "off" and "website" in requested_modules:
-        seed_candidates, seed_stats = load_candidate_seed_file()
-    else:
-        seed_candidates, seed_stats = load_candidate_seed_file(None)
-        seed_stats.update({"path": seed_path, "error": "discovery_off_or_website_module_disabled"})
+    seed_candidates, seed_stats, overture_seed_stats, seed_path = _load_candidate_seed_sources(
+        discovery_enabled=args.discovery != "off" and "website" in requested_modules,
+    )
     operations["requests"] += int(wikidata_stats.get("chunks") or 0)
     for profile in profiles:
         org = str(profile.get("organisation_number"))
@@ -1963,6 +2109,30 @@ def main() -> None:
             "accepted_by_source": {},
             "fetch_errors": int(bool(seed_stats.get("error"))),
             "error": seed_stats.get("error"),
+        },
+        "overture_seed_file": {
+            "enabled": bool(overture_seed_stats.get("enabled")),
+            "default_enabled": bool(overture_seeds_enabled()),
+            "default_path": str(DEFAULT_OVERTURE_SEED_PATH),
+            "path": overture_seed_stats.get("path"),
+            "meta_path": overture_seed_stats.get("meta_path"),
+            "meta": overture_seed_stats.get("meta"),
+            "meta_error": overture_seed_stats.get("meta_error"),
+            "input_sha256": overture_seed_stats.get("input_sha256"),
+            "output_sha256": overture_seed_stats.get("output_sha256"),
+            "input_built_at": overture_seed_stats.get("input_built_at"),
+            "source_counts": dict(overture_seed_stats.get("source_counts") or {}),
+            "organisations": int(overture_seed_stats.get("organisations") or 0),
+            "rejected": int(overture_seed_stats.get("rejected") or 0),
+            "requests": 0,
+            "candidates": int(overture_seed_stats.get("candidates") or 0),
+            "verified": 0,
+            "published": 0,
+            **{key: 0 for key in SEED_RUN_COUNTER_KEYS},
+            "accepted_by_source": {},
+            "fetch_errors": int(bool(overture_seed_stats.get("error"))),
+            "error": overture_seed_stats.get("error"),
+            "switch": OVERTURE_SEED_ENV,
         },
     }
     discovery_executor = ProcessPoolExecutor(max_workers=max(1, args.discovery_processes)) if args.discovery != "off" and not stop_requested else None
@@ -2265,6 +2435,11 @@ def main() -> None:
         state = resumed_profile_state(prior, orgs, requested_modules)
         resumed_profiles = len(state)
     pending_profiles = [profile for profile in profiles if profile["organisation_number"] not in state]
+    pending_profiles, discovery_priority = prioritize_discovery_profiles(
+        pending_profiles,
+        input_order=[str(item["organisation_number"]) for item in organisation_inputs if item.get("organisation_number") and not item.get("input_error")],
+    )
+    operations["discovery_priority"] = discovery_priority
     _initial_sidecar, initial_validation, _initial_count = stream_output_snapshot(
         profiles_output,
         Path(args.output),
@@ -2276,6 +2451,7 @@ def main() -> None:
         run_id=args.run_id,
         started_at=started_at,
         completed_at=started_at,
+        empty_available_guard_counts=empty_available_guard_counts,
     )
     if not initial_validation["passed"]:
         print(f"warning: initial checkpoint validation failed: {initial_validation}", file=sys.stderr, flush=True)
@@ -2316,6 +2492,7 @@ def main() -> None:
                     run_id=args.run_id,
                     started_at=started_at,
                     completed_at=checkpoint_at,
+                    empty_available_guard_counts=empty_available_guard_counts,
                 )
                 if not checkpoint_validation["passed"]:
                     print(f"warning: checkpoint validation failed: {checkpoint_validation}", file=sys.stderr, flush=True)
@@ -2622,6 +2799,10 @@ def main() -> None:
     for key in SEED_RUN_COUNTER_KEYS:
         t7_source_stats["candidate_seed_file"][key] = int(discovery_fetch_metrics.get(key) or 0)
     t7_source_stats["candidate_seed_file"]["accepted_by_source"] = _accepted_seed_source_counts(ordered_profiles)
+    accepted_seed_sources = _accepted_seed_source_counts(ordered_profiles)
+    t7_source_stats["overture_seed_file"]["accepted_by_source"] = {
+        source: count for source, count in accepted_seed_sources.items() if source.startswith("overture_")
+    }
     registry_live_failures = [
         {"organisation_number": profile.get("organisation_number"), "status": (profile.get("evidence", {}).get("registry_live") or {}).get("status"), "note": (profile.get("evidence", {}).get("registry_live") or {}).get("note")}
         for profile in ordered_profiles
@@ -2647,7 +2828,9 @@ def main() -> None:
         completed_at=completed_at,
         changes_by_org=changes_by_org,
         release_profiles=True,
+        empty_available_guard_counts=empty_available_guard_counts,
     )
+    validation["empty_available_guard_rows"] = int(empty_available_guard_counts.get("rows_rewritten") or 0)
     viewer_path = Path(args.viewer_output)
     viewer_error = None
     try:
@@ -2703,6 +2886,7 @@ def main() -> None:
     operations["max_rss_children_mb"] = rss["children_mb"]
     operations["max_rss"] = {"self_mb": rss["self_mb"], "children_mb": rss["children_mb"]}
     operations["website_candidate_sources"] = t7_source_stats
+    operations["discovery_priority"] = discovery_priority
     mean_requests_by_source = {
         source: round(float(total) / max(1, discovery_fetch_metrics["candidate_counts_by_source"][source]), 3)
         for source, total in sorted(discovery_fetch_metrics["requests_by_source"].items())
@@ -2813,6 +2997,12 @@ def main() -> None:
     third_party_news_report["rejection_reasons"] = dict(sorted(rejection_totals.items()))
     operations["third_party_news"] = third_party_news_report
     operations["company_site_egress_breaker"] = site_egress_breaker.report()
+    empty_available_guard_report = {
+        "enabled": empty_available_guard_enabled(),
+        "rows_rewritten": int(empty_available_guard_counts.get("rows_rewritten") or 0),
+    }
+    operations["empty_available_guard"] = empty_available_guard_report
+    operations["empty_available_guard_rows"] = empty_available_guard_report["rows_rewritten"]
     report = {
         "run_id": args.run_id,
         "started_at": started_at,
@@ -2832,6 +3022,7 @@ def main() -> None:
         "network_preflight": preflight,
         "company_site_egress_breaker": site_egress_breaker.report(),
         "warnings": [nav_warning] if nav_warning else [],
+        "empty_available_guard": empty_available_guard_report,
         "operations": operations,
         "failed_to_not_available_by_reason": dict(discovery_fetch_metrics["failed_to_not_available_by_reason"]),
         "validation": validation,
@@ -2851,6 +3042,7 @@ def main() -> None:
         "search_fill": {"enabled": bool(args.search_fill), "budget": max(0, args.search_budget), "configured_members": len(search_pool.members), "skipped_no_key": int(search_stats.get("skipped_no_key") or 0), "stats": dict(search_stats), "cache_path": str(search_cache_path) if search_cache_persisted else None, "replay_enabled": search_replay_enabled, "default_off": not args.search_fill},
         "discovery": operations["discovery"],
         "registry_live_failures": registry_live_failures,
+        "discovery_priority": discovery_priority,
     }
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
     Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -39,6 +39,10 @@ DEFAULT_CANDIDATE_SEED_PATH = Path(__file__).resolve().parents[3] / "data" / CAN
 # S47's fill-only resolver is enabled by default; the explicit environment
 # value ``0`` or an empty value remains the kill switch.
 CANDIDATE_SEEDS_DEFAULT_ENABLED = True
+OVERTURE_SEED_ENV = "SIGNALPOST_OVERTURE_SEEDS"
+OVERTURE_SEED_FILENAME = "overture-website-seeds.json.gz"
+DEFAULT_OVERTURE_SEED_PATH = Path(__file__).resolve().parents[3] / "data" / OVERTURE_SEED_FILENAME
+OVERTURE_SEEDS_DEFAULT_ENABLED = True
 WIKIDATA_CACHE_ENV = "SIGNALPOST_WIKIDATA_CACHE"
 WIKIDATA_CACHE_PATH = Path("data/wikidata-no-websites.tsv")
 WIKIDATA_CACHE_SOURCE = "wikidata_cache"
@@ -54,6 +58,20 @@ SEED_SOURCE_PRIORITY = {
     "commoncrawl_domain": 4,
 }
 _SEED_PATH_UNSET = object()
+
+
+def overture_seeds_enabled(env: dict[str, str] | None = None) -> bool:
+    """Return whether the optional Overture seed artifact may be consulted."""
+    values = env if env is not None else os.environ
+    return str(values.get(OVERTURE_SEED_ENV, "1")).strip() != "0"
+
+
+def candidate_seed_file_enabled_by_env(env: dict[str, str] | None = None) -> bool:
+    """Honor S46/S47's all-seed kill switch before any additional seed source."""
+    values = env if env is not None else os.environ
+    if CANDIDATE_SEED_ENV not in values:
+        return True
+    return str(values.get(CANDIDATE_SEED_ENV) or "").strip() not in {"", "0"}
 
 
 def _response_body(response: Any) -> bytes:

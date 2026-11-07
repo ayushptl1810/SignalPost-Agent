@@ -199,6 +199,45 @@ def _primary_family_source(profile: dict[str, Any], field: str) -> dict[str, Any
     return value if isinstance(value, dict) else {}
 
 
+_PROFILE_EVIDENCE_FOR_SCORED_FIELD = {
+    "official_website": "website",
+    "social_profile": "social_profile",
+    "hiring_signal": "hiring",
+    "dated_news": "public_activity",
+}
+
+
+def profile_claim_alignment_enabled() -> bool:
+    """Return whether final claim/profile availability alignment is enabled."""
+    return str(os.environ.get("SIGNALPOST_PROFILE_CLAIM_ALIGNMENT", "1")).strip() != "0"
+
+
+def _align_profile_evidence_with_claims(profile: dict[str, Any], claims: list[dict[str, Any]]) -> None:
+    """Keep a published profile family from claiming more than its scored claim."""
+    if not profile_claim_alignment_enabled():
+        return
+    records = profile.get("evidence") if isinstance(profile.get("evidence"), dict) else {}
+    for field, module in _PROFILE_EVIDENCE_FOR_SCORED_FIELD.items():
+        record = records.get(module)
+        if not isinstance(record, dict) or record.get("status") != "available":
+            continue
+        family_claims = [claim for claim in claims if isinstance(claim, dict) and claim.get("field") == field]
+        if not family_claims or any(claim.get("availability") == "available" for claim in family_claims):
+            continue
+        claim = family_claims[0]
+        availability = str(claim.get("availability") or "not_available")
+        original_value = record.get("value")
+        if original_value not in (None, "", {}, []):
+            record["withheld_value"] = deepcopy(original_value)
+        record["value"] = None
+        record["status"] = availability
+        if "state" in record:
+            record["state"] = availability
+        if "detail_state" in record:
+            record["detail_state"] = availability
+        record["note"] = str(claim.get("note") or record.get("note") or "Claim withheld by the final publication gate.")
+
+
 def _primary_family_projection(envelope: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Project rich family claims into additive starter-profile blocks."""
     profile = envelope.get("profile") if isinstance(envelope.get("profile"), dict) else {}
@@ -215,10 +254,21 @@ def _primary_family_projection(envelope: dict[str, Any]) -> tuple[dict[str, dict
     def base_block(field: str, value: Any) -> dict[str, Any]:
         claim_field = {"hiring": "hiring_signal"}.get(field, field)
         claims = _primary_claims(envelope, claim_field)
-        available = [claim for claim in claims if claim.get("availability") == "available" and claim.get("value") is not None]
+        available = [claim for claim in claims if claim.get("availability") == "available" and claim.get("value") not in (None, "")]
         source = _primary_family_source(profile, field)
+        empty_verified_social = field == "social_profile" and not (
+            isinstance(value, dict) and isinstance(value.get("profiles"), list) and value["profiles"]
+        )
+        if empty_verified_social:
+            # The social-family row is derived from website evidence, but an
+            # available website is not evidence of a verified social profile.
+            # Keep the primary row aligned with the scored claim instead of
+            # relabelling an empty projection as available.
+            available = []
         proof = proof_for(available[0]) if available else {}
         status = "available" if available else str(source.get("status") or "not_available")
+        if empty_verified_social:
+            status = "not_available"
         if status == "not_found":
             status = "not_available"
         if status in {"source_error", "failed"}:
@@ -242,8 +292,12 @@ def _primary_family_projection(envelope: dict[str, Any]) -> tuple[dict[str, dict
             "value": value if available else None,
             "content_sha256": source_row.get("content_sha256") or None,
             "evidence_ids": evidence_ids,
-            "detail_state": (available[0].get("detail_state") if available else source.get("status")) or status,
+            "detail_state": (available[0].get("detail_state") if available else "not_available" if empty_verified_social else source.get("status")) or status,
         }
+        if field == "hiring" and status == "available":
+            result["extraction_method"] = source_row.get("extraction_method") or infer_extraction_method(
+                str(source_row.get("source_type") or source_row.get("source_class") or ""), field="hiring"
+            )
         if source_row.get("quote") is not None:
             result["quote"] = deepcopy(source_row["quote"])
         if isinstance(source_row.get("quote"), dict) and source_row["quote"].get("exact"):
@@ -256,6 +310,8 @@ def _primary_family_projection(envelope: dict[str, Any]) -> tuple[dict[str, dict
                 result[key] = source_row[key]
         if not available:
             note = next((str(claim.get("note")) for claim in claims if claim.get("note")), None) or source.get("note")
+            if empty_verified_social:
+                note = "No company-owned social profile was verified."
             if note:
                 result["note"] = note
         return result
@@ -368,9 +424,15 @@ def _starter_evidence_record(
     projected["retrieved_at"] = projected["retrieved_at"] or completed_at
     if str(projected.get("status") or "") != "available":
         # The starter uses null for an unavailable evidence value. Keep its
-        # historical status vocabulary unchanged, but never expose an empty
-        # container as if it were a value.
-        projected["value"] = None
+        # historical status vocabulary unchanged. A C5-withheld diagnostic is
+        # retained under the same value slot while the status is unavailable.
+        withheld = source.get("withheld_value")
+        if withheld is None:
+            projected["value"] = None
+        elif module == "website":
+            projected["value"] = _starter_website_value(withheld, projected["content_sha256"])
+        else:
+            projected["value"] = deepcopy(withheld)
     elif module == "website":
         projected["value"] = _starter_website_value(projected["value"], projected["content_sha256"])
         # The starter does not require this receipt field, but SignalPost's
@@ -1269,6 +1331,37 @@ def evidence_terminal_state(record: dict[str, Any] | None) -> str:
     return "submission_error"
 
 
+def empty_available_guard_enabled(env: dict[str, str] | None = None) -> bool:
+    values = os.environ if env is None else env
+    return str(values.get("SIGNALPOST_EMPTY_AVAILABLE_GUARD", "1")).strip() != "0"
+
+
+def apply_empty_available_guard(profile: dict[str, Any], *, enabled: bool | None = None) -> int:
+    """Fail closed on profile evidence that claims availability without a value."""
+    if enabled is None:
+        enabled = empty_available_guard_enabled()
+    if not enabled:
+        return 0
+    records = profile.get("evidence") if isinstance(profile.get("evidence"), dict) else {}
+    corrected = 0
+    for record in records.values():
+        if not isinstance(record, dict) or record.get("status") != "available":
+            continue
+        value = record.get("value")
+        empty = value is None or (isinstance(value, str) and not value.strip()) or value in ({}, [])
+        if not empty:
+            continue
+        record["status"] = "not_available"
+        if "state" in record:
+            record["state"] = "not_available"
+        if "detail_state" in record:
+            record["detail_state"] = "not_available"
+        record["value"] = None
+        record["note"] = "no_verified_value"
+        corrected += 1
+    return corrected
+
+
 def terminal_envelope(
     profile: dict[str, Any],
     *,
@@ -1316,6 +1409,7 @@ def terminal_envelope(
             "operations": {"requests": 0, "runtime_ms": 0, "third_party_cost_usd": 0.0},
         }
         entity_state = "source_error"
+    _align_profile_evidence_with_claims(output_profile, contract.get("claims") or [])
     unknown_areas = [
         str(item.get("field"))
         for item in contract.get("claims") or []
