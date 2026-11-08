@@ -19,6 +19,13 @@ out/
 !/backend/data/registry-name-index.meta.json
 !/backend/data/overture-website-seeds.json.gz
 !/backend/data/overture-website-seeds.meta.json
+!/backend/data/norwegian-given-names.txt
+!/backend/data/norwegian-given-names.LICENSE.md
+!/backend/data/norwegian-news-places.json.gz
+!/backend/data/norwegian-news-places.meta.json
+!/backend/data/norwegian-news-name-collisions.json.gz
+!/backend/data/norwegian-news-name-collisions.meta.json
+!/backend/data/norwegian-municipality-counties.json
 .env
 graphify-out/
 node_modules/

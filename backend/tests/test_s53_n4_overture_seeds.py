@@ -27,7 +27,12 @@ from scripts.build.convert_overture_seeds import (  # noqa: E402
     normalize_postcode,
     place_key,
 )
-from scripts.run.run_competition_batch import _load_candidate_seed_sources  # noqa: E402
+from scripts.run.run_competition_batch import (  # noqa: E402
+    OVERTURE_REPORT_ENV,
+    _load_candidate_seed_sources,
+    _overture_seed_report_counts,
+    overture_seed_report_enabled,
+)
 
 
 ORG = "923609016"
@@ -88,6 +93,37 @@ def test_overture_kill_switch_is_default_on_and_explicit_zero_off() -> None:
         assert overture_seeds_enabled() is False
     with patch.dict(os.environ, {"SIGNALPOST_CANDIDATE_SEEDS": "0"}, clear=True):
         assert candidate_seed_file_enabled_by_env() is False
+
+
+def test_overture_report_counts_merged_seed_rows_by_tag() -> None:
+    profiles = [
+        {
+            "discovery": {
+                "candidates": [
+                    {"source": "candidate_seed_file", "seed_sources": ["overture_website"], "state": "not_available", "website_status": "failed"},
+                    {"source": "candidate_seed_file", "seed_sources": ["overture_website"], "state": "available", "website_status": "available"},
+                    {"source": "candidate_seed_file", "seed_sources": ["crawl_orgnr"], "state": "available", "website_status": "available"},
+                    {"source": "candidate_seed_file", "seed_sources": ["overture_website"], "state": "not_available", "website_status": "not_available", "block_reason": "other_source_published"},
+                ]
+            }
+        }
+    ]
+
+    assert _overture_seed_report_counts(profiles) == {
+        "seeds_consulted": 2,
+        "seeds_published": 1,
+        "verified": 1,
+    }
+
+
+def test_overture_report_has_a_rollback_switch() -> None:
+    assert overture_seed_report_enabled({}) is True
+    assert overture_seed_report_enabled({OVERTURE_REPORT_ENV: "0"}) is False
+    assert _overture_seed_report_counts([], enabled=False) == {
+        "seeds_consulted": 0,
+        "seeds_published": 0,
+        "verified": 0,
+    }
 
 
 def test_all_seed_kill_switch_prevents_overture_loader_call() -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import gzip
 import hashlib
 import html
 import json
@@ -18,6 +19,7 @@ import time
 import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any, Callable
 
 from bs4 import BeautifulSoup
@@ -28,6 +30,7 @@ from ..core.orgnumber import extract_org_numbers
 from ..site_facts import parse_activity_html, parse_datetime
 from ..web import website as safe_web
 from .external_footprint import policy_is_approved
+from .news_regions import region_conflicts
 
 GDELT_ENDPOINT = "https://api.gdeltproject.org/api/v2/doc/doc"
 GOOGLE_NEWS_ENDPOINT = "https://news.google.com/rss/search"
@@ -38,6 +41,26 @@ BING_NEWS_ENV = "SIGNALPOST_BING_NEWS"
 GOOGLE_DIRECT_URL_ENV = "SIGNALPOST_GOOGLE_NEWS_DIRECT_URL"
 NEWS_BREAKER_ENHANCEMENTS_ENV = "SIGNALPOST_NEWS_BREAKER_ENHANCEMENTS"
 NEWS_ORGNR_QUERY_ENV = "SIGNALPOST_NEWS_ORGNR_QUERY"
+BING_NEWS_MARKET_ENV = "SIGNALPOST_BING_NEWS_MARKET"
+BING_NEWS_OUTLET_FIX_ENV = "SIGNALPOST_BING_NEWS_OUTLET_FIX"
+NEWS_NORWEGIAN_LETTERS_ENV = "SIGNALPOST_NEWS_NORWEGIAN_LETTERS"
+NEWS_UPPERCASE_LEGAL_FORM_ENV = "SIGNALPOST_NEWS_UPPERCASE_LEGAL_FORM"
+NEWS_PERSON_NAME_GUARD_ENV = "SIGNALPOST_NEWS_PERSON_NAME_GUARD"
+NEWS_HOLDING_GUARD_ENV = "SIGNALPOST_NEWS_HOLDING_GUARD"
+NEWS_SEGMENT_GATE_ENV = "SIGNALPOST_NEWS_SEGMENT_GATE"
+NEWS_LOCATION_OUTSIDE_NAME_ENV = "SIGNALPOST_NEWS_LOCATION_OUTSIDE_NAME"
+NEWS_NAME_ONLY_TITLE_ENV = "SIGNALPOST_NEWS_NAME_ONLY_TITLE"
+NEWS_OWN_LEGAL_FORM_ENV = "SIGNALPOST_NEWS_OWN_LEGAL_FORM"
+NEWS_CAPITALISED_NEIGHBOUR_ENV = "SIGNALPOST_NEWS_CAPITALISED_NEIGHBOUR"
+NEWS_CONTRADICTING_PLACE_ENV = "SIGNALPOST_NEWS_CONTRADICTING_PLACE"
+NEWS_SINGLE_TOKEN_CAPITALISED_ENV = "SIGNALPOST_NEWS_SINGLE_TOKEN_CAPITALISED"
+NEWS_TITLE_DEDUP_ENV = "SIGNALPOST_NEWS_TITLE_DEDUP"
+NEWS_POISONED_FEED_ENV = "SIGNALPOST_NEWS_POISONED_FEED"
+NEWS_NAME_COLLISION_ENV = "SIGNALPOST_NEWS_NAME_COLLISION"
+NEWS_REGION_GUARD_ENV = "SIGNALPOST_NEWS_REGION_GUARD"
+NORWEGIAN_GIVEN_NAMES_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-given-names.txt"
+NORWEGIAN_PLACE_SET_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-news-places.json.gz"
+NORWEGIAN_NAME_COLLISION_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-news-name-collisions.json.gz"
 _SEARCH_USER_AGENT = "SignalpostResearch/1.0 (bounded public-news qualification)"
 _LEGAL = {
     "as", "asa", "sa", "ans", "da", "enk", "nuf", "ba", "brl", "sti", "sam", "ks", "iks",
@@ -51,16 +74,179 @@ _GENERIC = {
 _COMMON_SURNAMES = {
     "hansen", "johansen", "olsen", "larsen", "andersen", "pedersen", "nilsen", "nielsen",
     "kristiansen", "jensen", "karlsen", "johnsen", "pettersen", "eriksen", "berg", "haugen",
-    "johannessen", "sorensen", "sørensen", "lund", "holm", "dahl", "moen", "bakken",
+    "johannessen", "sorensen", "sørensen", "lund", "holm", "dahl", "moen", "bakken", "helgo",
 }
 _LIST_SEGMENTS = {"search", "sok", "tag", "tags", "category", "categories", "author", "page", "archive", "directory", "events", "event", "sport", "sports", "results", "list", "liste"}
 _STATIC_SEGMENTS = {"about", "about-us", "contact", "kontakt", "careers", "career", "karriere", "jobs", "jobb", "om", "om-oss", "company", "company-profile"}
 _PUBLISHER_HOSTS = {"news.google.com", "google.com", "gdeltproject.org", "api.gdeltproject.org"}
+_NEWS_NAME_COLLISION_CACHE: dict[tuple[str, int, int], dict[str, frozenset[str]]] = {}
+
+
+def news_norwegian_letters_enabled(env: Any = None) -> bool:
+    """Preserve Norwegian letters in nomination queries unless rolled back."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_NORWEGIAN_LETTERS_ENV, "1")).strip() != "0"
+
+
+def news_uppercase_legal_form_enabled(env: Any = None) -> bool:
+    """Require the legal-form token after a name phrase to be uppercase."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_UPPERCASE_LEGAL_FORM_ENV, "1")).strip() != "0"
+
+
+def news_person_name_guard_enabled(env: Any = None) -> bool:
+    """Limit all-given/surname company names to org-number/name-form proof."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_PERSON_NAME_GUARD_ENV, "1")).strip() != "0"
+
+
+def news_holding_guard_enabled(env: Any = None) -> bool:
+    """Apply the broad holding/investment no-employee veto unless rolled back."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_HOLDING_GUARD_ENV, "1")).strip() != "0"
+
+
+def news_segment_gate_enabled(env: Any = None) -> bool:
+    """Require a registered-name phrase to stay within one feed-text segment."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_SEGMENT_GATE_ENV, "1")).strip() != "0"
+
+
+def news_location_outside_name_enabled(env: Any = None) -> bool:
+    """Require rule-(c) location evidence outside the matched company name."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_LOCATION_OUTSIDE_NAME_ENV, "1")).strip() != "0"
+
+
+def news_name_only_title_guard_enabled(env: Any = None) -> bool:
+    """Reject feed items whose title carries no content beyond the company name."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_NAME_ONLY_TITLE_ENV, "1")).strip() != "0"
+
+
+def news_own_legal_form_enabled(env: Any = None) -> bool:
+    """Require rule (b) to use the legal form registered for this company."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_OWN_LEGAL_FORM_ENV, "1")).strip() != "0"
+
+
+def news_capitalised_neighbour_enabled(env: Any = None) -> bool:
+    """Reject feed name matches adjacent to a capitalised different entity."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_CAPITALISED_NEIGHBOUR_ENV, "1")).strip() != "0"
+
+
+def news_contradicting_place_enabled(env: Any = None) -> bool:
+    """Reject feed places that contradict the registry address."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_CONTRADICTING_PLACE_ENV, "1")).strip() != "0"
+
+
+def news_single_token_capitalised_enabled(env: Any = None) -> bool:
+    """Require a single-token rule-(c) name to be capitalised mid-sentence."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_SINGLE_TOKEN_CAPITALISED_ENV, "1")).strip() != "0"
+
+
+def news_title_dedup_enabled(env: Any = None) -> bool:
+    """Deduplicate one company's news on normalized title alone."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_TITLE_DEDUP_ENV, "1")).strip() != "0"
+
+
+def news_poisoned_feed_enabled(env: Any = None) -> bool:
+    """Withhold same-event siblings after a strong identity rejection."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_POISONED_FEED_ENV, "1")).strip() != "0"
+
+
+def news_name_collision_enabled(env: Any = None) -> bool:
+    """Require registry proof when a longer active name contains this name."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_NAME_COLLISION_ENV, "1")).strip() != "0"
+
+
+def news_region_guard_enabled(env: Any = None) -> bool:
+    """Reject explicitly contradictory Norwegian news regions."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_REGION_GUARD_ENV, "1")).strip() != "0"
 
 
 def _fold(value: Any) -> str:
-    text = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode().casefold()
+    text = str(value or "")
+    if news_norwegian_letters_enabled():
+        text = text.translate(str.maketrans({"æ": "ae", "Æ": "Ae", "ø": "o", "Ø": "O", "å": "a", "Å": "A"}))
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().casefold()
     return " ".join(re.findall(r"[a-z0-9]+", text))
+
+
+def _load_norwegian_given_names(path: Path = NORWEGIAN_GIVEN_NAMES_PATH) -> frozenset[str]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return frozenset()
+    return frozenset(_fold(line) for line in lines if line.strip() and not line.lstrip().startswith("#"))
+
+
+NORWEGIAN_GIVEN_NAMES = _load_norwegian_given_names()
+
+
+def _load_norwegian_place_set(path: Path = NORWEGIAN_PLACE_SET_PATH) -> frozenset[str]:
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, TypeError, ValueError):
+        return frozenset()
+    places = payload.get("places") if isinstance(payload, dict) else None
+    if not isinstance(places, list):
+        return frozenset()
+    return frozenset(str(place) for place in places if str(place).strip())
+
+
+NORWEGIAN_PLACE_SET = _load_norwegian_place_set()
+_EVENT_PLACE_INDEX: dict[str, list[tuple[str, ...]]] = {}
+for _place in {*NORWEGIAN_PLACE_SET, "nord norge"}:
+    _place_tokens = tuple(str(_place).split())
+    if _place_tokens:
+        _EVENT_PLACE_INDEX.setdefault(_place_tokens[0], []).append(_place_tokens)
+for _tokens in _EVENT_PLACE_INDEX.values():
+    _tokens.sort(key=lambda value: (-len(value), value))
+
+
+def _load_news_name_collisions(path: Path | None = None) -> dict[str, frozenset[str]]:
+    path = path or NORWEGIAN_NAME_COLLISION_PATH
+    try:
+        stat = path.stat()
+        cache_key = (str(path), int(stat.st_mtime_ns), int(stat.st_size))
+    except OSError:
+        return {}
+    cached = _NEWS_NAME_COLLISION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        with gzip.open(path, "rb") as handle:
+            raw = handle.read()
+        text = raw.decode("utf-8")
+        marker = '"collisions":'
+        start = text.find(marker)
+        if start < 0:
+            return {}
+        decoder = json.JSONDecoder()
+        value_start = start + len(marker)
+        while value_start < len(text) and text[value_start].isspace():
+            value_start += 1
+        payload, _end = decoder.raw_decode(text, value_start)
+        if not isinstance(payload, dict):
+            return {}
+        index = {
+            str(name): frozenset(str(org) for org in owners if str(org).strip())
+            for name, owners in payload.items()
+            if isinstance(owners, list) and str(name).strip()
+        }
+    except (OSError, UnicodeDecodeError, ValueError, TypeError, json.JSONDecodeError, gzip.BadGzipFile):
+        return {}
+    _NEWS_NAME_COLLISION_CACHE[cache_key] = index
+    return index
 
 
 def _name_core(profile: dict[str, Any]) -> tuple[str, list[str]]:
@@ -83,8 +269,31 @@ def _registered_name_tokens(profile: dict[str, Any]) -> list[str]:
     return tokens
 
 
+def _registered_legal_form_tokens(profile: dict[str, Any]) -> set[str]:
+    legal_tokens = set(_fold(profile.get("legal_form")).split())
+    if legal_tokens:
+        return legal_tokens
+    name_tokens = _fold(profile.get("name")).split()
+    if name_tokens and name_tokens[-1] in _LEGAL:
+        return {name_tokens[-1]}
+    return set()
+
+
+def _registered_name_query_tokens(profile: dict[str, Any]) -> list[str]:
+    """Return registered-name words with Norwegian letters retained for queries."""
+    raw_name = str(profile.get("name") or "")
+    tokens = re.findall(r"[^\W_]+", raw_name, flags=re.UNICODE)
+    legal_tokens = set(_LEGAL)
+    legal_tokens.update(_fold(profile.get("legal_form")).split())
+    while tokens and _fold(tokens[-1]) in legal_tokens:
+        tokens.pop()
+    return tokens
+
+
 def _registered_name_phrase(profile: dict[str, Any]) -> str:
-    return " ".join(_registered_name_tokens(profile))
+    if not news_norwegian_letters_enabled():
+        return " ".join(_registered_name_tokens(profile))
+    return " ".join(token.casefold() for token in _registered_name_query_tokens(profile))
 
 
 def _org(profile: dict[str, Any]) -> str:
@@ -179,6 +388,144 @@ def _feed_phrase_positions(tokens: list[str], phrase_tokens: list[str]) -> list[
     return [index for index in range(len(tokens) - width + 1) if tokens[index:index + width] == phrase_tokens]
 
 
+# Keep ``T. Olsen Rør`` together so the initial remains the left neighbour of
+# the matched name phrase.  Other periods still delimit a sentence segment.
+_FEED_SEGMENT_SPLIT_RE = re.compile(r"\s+\|\s+|\s+-\s+|\s+[–—]\s+|[:(),;]|(?<!\b[A-ZÆØÅ])\.\s+")
+
+
+def _feed_text_segments(title: str, description: str) -> list[str]:
+    values = (str(title or ""), str(description or ""))
+    if not news_segment_gate_enabled():
+        combined = " ".join(value for value in values if value)
+        return [combined] if combined else []
+    segments: list[str] = []
+    for value in values:
+        segments.extend(part for part in _FEED_SEGMENT_SPLIT_RE.split(value) if part.strip())
+    return segments
+
+
+def _feed_phrase_matches(
+    phrase_tokens: list[str],
+    title: str,
+    description: str,
+) -> list[tuple[list[str], list[str], int]]:
+    matches: list[tuple[list[str], list[str], int]] = []
+    for segment in _feed_text_segments(title, description):
+        original_tokens = re.findall(r"[^\W_]+", segment, flags=re.UNICODE)
+        folded_tokens = [_fold(token) for token in original_tokens]
+        for position in _feed_phrase_positions(folded_tokens, phrase_tokens):
+            matches.append((original_tokens, folded_tokens, position))
+    return matches
+
+
+def _feed_capitalised_neighbour(
+    matches: list[tuple[list[str], list[str], int]],
+    phrase_tokens: list[str],
+    legal_form_tokens: set[str],
+    *,
+    check_right: bool = False,
+) -> bool:
+    width = len(phrase_tokens)
+    for original_tokens, folded_tokens, position in matches:
+        if position > 0:
+            previous = original_tokens[position - 1]
+            if previous and previous[0].isupper():
+                return True
+        if not check_right:
+            continue
+        following_index = position + width
+        if following_index >= len(original_tokens):
+            continue
+        following = original_tokens[following_index]
+        if (
+            following
+            and following[0].isupper()
+            and folded_tokens[following_index] not in legal_form_tokens
+        ):
+            return True
+    return False
+
+
+def _feed_place_occurrences(text: str) -> set[str]:
+    if not NORWEGIAN_PLACE_SET:
+        return set()
+    tokens = [_fold(token) for token in re.findall(r"[^\W_]+", str(text or ""), flags=re.UNICODE)]
+    if not tokens:
+        return set()
+    max_words = max((len(place.split()) for place in NORWEGIAN_PLACE_SET), default=1)
+    occurrences: set[str] = set()
+    for index, token in enumerate(tokens):
+        if token in {"i", "fra"}:
+            for width in range(max_words, 0, -1):
+                end = index + 1 + width
+                candidate = " ".join(tokens[index + 1:end])
+                if candidate in NORWEGIAN_PLACE_SET:
+                    occurrences.add(candidate)
+                    break
+        if token in {"bedriften", "selskap", "selskapet"}:
+            for width in range(max_words, 0, -1):
+                start = index - width
+                candidate = " ".join(tokens[start:index]) if start >= 0 else ""
+                if candidate in NORWEGIAN_PLACE_SET:
+                    occurrences.add(candidate)
+                    break
+    return occurrences
+
+
+def _feed_contradicting_place(profile: dict[str, Any], title: str, description: str) -> bool:
+    registered_places, _addresses = _identity_fields(profile)
+    registered = {_fold(place) for place in registered_places if _fold(place)}
+    return bool(_feed_place_occurrences(f"{title} {description}") - registered)
+
+
+def _feed_name_collision(profile: dict[str, Any]) -> bool:
+    phrase = " ".join(_registered_name_tokens(profile))
+    if not phrase:
+        return False
+    own_org = _org(profile)
+    owners = _load_news_name_collisions().get(phrase, ())
+    return bool(own_org and own_org in owners and any(other_org != own_org for other_org in owners))
+
+
+def _feed_collision_proof(profile: dict[str, Any], title: str, description: str) -> bool:
+    text = f"{title} {description}"
+    own_org = _org(profile)
+    if own_org and own_org in extract_org_numbers(text):
+        return True
+    places, _addresses = _identity_fields(profile)
+    return any(_feed_location_match(place, text) for place in places)
+
+
+def _feed_single_token_capitalised(profile: dict[str, Any], title: str, description: str) -> bool:
+    distinctive = _feed_distinctive_tokens(profile)
+    if len(distinctive) != 1:
+        return True
+    token = distinctive[0]
+    for segment in _feed_text_segments(title, description):
+        original_tokens = re.findall(r"[^\W_]+", segment, flags=re.UNICODE)
+        for position, original_token in enumerate(original_tokens):
+            if position > 0 and _fold(original_token) == token and original_token[0].isupper():
+                return True
+    return False
+
+
+def _feed_location_outside_name(
+    municipality_values: list[str],
+    publisher: str,
+    matches: list[tuple[list[str], list[str], int]],
+    phrase_tokens: list[str],
+) -> bool:
+    if any(_feed_location_match(term, publisher) for term in municipality_values):
+        return True
+    width = len(phrase_tokens)
+    for _original_tokens, folded_tokens, position in matches:
+        name_span = set(range(position, position + width))
+        outside_name = " ".join(token for index, token in enumerate(folded_tokens) if index not in name_span)
+        if any(_feed_location_match(term, outside_name) for term in municipality_values):
+            return True
+    return False
+
+
 def _feed_has_longer_entity_prefix(tokens: list[str], positions: list[int], phrase_tokens: list[str], legal_tokens: set[str]) -> bool:
     width = len(phrase_tokens)
     for index in positions:
@@ -188,18 +535,54 @@ def _feed_has_longer_entity_prefix(tokens: list[str], positions: list[int], phra
     return False
 
 
+def _feed_legal_form_after_phrase(
+    original_tokens: list[str],
+    folded_tokens: list[str],
+    positions: list[int],
+    phrase_tokens: list[str],
+    legal_form_tokens: set[str],
+) -> bool:
+    width = len(phrase_tokens)
+    for index in positions:
+        following_index = index + width
+        if following_index >= len(folded_tokens) or folded_tokens[following_index] not in legal_form_tokens:
+            continue
+        original_token = original_tokens[following_index]
+        if not news_uppercase_legal_form_enabled() or (
+            original_token == original_token.upper()
+            and any(character.isalpha() for character in original_token)
+        ):
+            return True
+    return False
+
+
+def _person_name_company(profile: dict[str, Any]) -> bool:
+    if not news_person_name_guard_enabled():
+        return False
+    tokens = _registered_name_tokens(profile)
+    if not tokens:
+        return False
+    return all(token in NORWEGIAN_GIVEN_NAMES or token in _COMMON_SURNAMES for token in tokens)
+
+
 def _feed_holding_or_dormant(profile: dict[str, Any]) -> bool:
     name_tokens = set(_registered_name_tokens(profile))
     raw = profile.get("raw") if isinstance(profile.get("raw"), dict) else {}
     nace_values = [profile.get("industry_code"), raw.get("naeringskode1.kode"), raw.get("naeringskode2.kode")]
     nace_codes = {re.sub(r"\s+", "", str(value)).casefold() for value in nace_values if value}
-    holding_like = "holding" in name_tokens or any(code.startswith(("64.2", "68.2")) for code in nace_codes)
     employees = profile.get("employees")
     if employees is None:
         employees = raw.get("antallAnsatte")
-    no_employees = str(employees).strip() in {"0", "0.0"}
-    dormant_code = any(code.startswith(("64.2", "68.2")) for code in nace_codes)
-    return holding_like and (no_employees or dormant_code)
+    if not news_holding_guard_enabled():
+        holding_like = "holding" in name_tokens or any(code.startswith(("64.2", "68.2")) for code in nace_codes)
+        no_employees = str(employees).strip() in {"0", "0.0"}
+        dormant_code = any(code.startswith(("64.2", "68.2")) for code in nace_codes)
+        return holding_like and (no_employees or dormant_code)
+    holding_like = "holding" in name_tokens or any(
+        code.startswith("64.") or code.startswith("68.2") for code in nace_codes
+    )
+    no_employees = employees is None or str(employees).strip() in {"", "0", "0.0"}
+    return holding_like and no_employees
 
 
 def _feed_location_match(term: Any, text: str) -> bool:
@@ -223,25 +606,181 @@ def _feed_identity_allowed(profile: dict[str, Any], title: str, description: str
     phrase_tokens = _registered_name_tokens(profile)
     if not phrase_tokens:
         return False
-    text_tokens = _fold(text).split()
-    positions = _feed_phrase_positions(text_tokens, phrase_tokens)
-    if not positions:
+    matches = _feed_phrase_matches(phrase_tokens, title, description)
+    if not matches:
         return False
-    legal_terms = set(_fold(profile.get("legal_form")).split()) | _LEGAL
-    if any(index + len(phrase_tokens) < len(text_tokens) and text_tokens[index + len(phrase_tokens)] in legal_terms for index in positions):
+    registered_legal_terms = _registered_legal_form_tokens(profile)
+    legal_terms = registered_legal_terms | _LEGAL
+    rule_b_legal_terms = registered_legal_terms if news_own_legal_form_enabled() else legal_terms
+    if news_capitalised_neighbour_enabled() and _feed_capitalised_neighbour(
+        matches,
+        phrase_tokens,
+        rule_b_legal_terms,
+    ):
+        return False
+    if news_contradicting_place_enabled() and _feed_contradicting_place(profile, title, description):
+        return False
+    if news_region_guard_enabled() and region_conflicts(profile, f"{title} {description}"):
+        return False
+    if any(
+        _feed_legal_form_after_phrase(original_tokens, folded_tokens, [position], phrase_tokens, rule_b_legal_terms)
+        for original_tokens, folded_tokens, position in matches
+    ):
+        if (
+            news_name_collision_enabled()
+            and _feed_name_collision(profile)
+            and not _feed_collision_proof(profile, title, description)
+        ):
+            return False
         return True
-    if _feed_has_longer_entity_prefix(text_tokens, positions, phrase_tokens, legal_terms):
+    if _person_name_company(profile):
+        return False
+    if any(
+        _feed_has_longer_entity_prefix(folded_tokens, [position], phrase_tokens, legal_terms)
+        for _original_tokens, folded_tokens, position in matches
+    ):
+        return False
+    if news_capitalised_neighbour_enabled() and _feed_capitalised_neighbour(
+        matches,
+        phrase_tokens,
+        rule_b_legal_terms,
+        check_right=True,
+    ):
         return False
     distinctive = _feed_distinctive_tokens(profile)
     if not distinctive or (len(distinctive) == 1 and distinctive[0] in _COMMON_SURNAMES):
         return False
     if len("".join(distinctive)) < 6:
         return False
+    if news_single_token_capitalised_enabled() and not _feed_single_token_capitalised(profile, title, description):
+        return False
     municipality_values, _addresses = _identity_fields(profile)
-    location_text = f"{title} {description} {publisher}"
-    if not any(_feed_location_match(term, location_text) for term in municipality_values):
+    if not news_location_outside_name_enabled():
+        location_text = f"{title} {description} {publisher}"
+        if not any(_feed_location_match(term, location_text) for term in municipality_values):
+            return False
+    elif not _feed_location_outside_name(municipality_values, publisher, matches, phrase_tokens):
         return False
     return not _feed_holding_or_dormant(profile)
+
+
+def _feed_poison_rejection_reason(
+    profile: dict[str, Any],
+    title: str,
+    description: str,
+    publisher: str = "",
+) -> str | None:
+    """Return only the strong identity failures that can poison a response."""
+    if not news_exact_gate_enabled():
+        return None
+    text = f"{title} {description}"
+    own_org = _org(profile)
+    numbers = set(extract_org_numbers(text))
+    if own_org and (numbers - {own_org}):
+        return "other_orgnr"
+    if own_org and own_org in numbers:
+        return None
+    phrase_tokens = _registered_name_tokens(profile)
+    if not phrase_tokens:
+        return None
+    matches = _feed_phrase_matches(phrase_tokens, title, description)
+    if not matches:
+        return None
+    registered_legal_terms = _registered_legal_form_tokens(profile)
+    legal_terms = registered_legal_terms | _LEGAL
+    rule_b_legal_terms = registered_legal_terms if news_own_legal_form_enabled() else legal_terms
+    if news_capitalised_neighbour_enabled() and _feed_capitalised_neighbour(
+        matches,
+        phrase_tokens,
+        rule_b_legal_terms,
+    ):
+        return None
+    if news_contradicting_place_enabled() and _feed_contradicting_place(profile, title, description):
+        return "contradicting_place"
+    if any(
+        _feed_legal_form_after_phrase(original_tokens, folded_tokens, [position], phrase_tokens, rule_b_legal_terms)
+        for original_tokens, folded_tokens, position in matches
+    ):
+        return None
+    if _person_name_company(profile):
+        return None
+    if any(
+        _feed_has_longer_entity_prefix(folded_tokens, [position], phrase_tokens, legal_terms)
+        for _original_tokens, folded_tokens, position in matches
+    ):
+        return "longer_entity"
+    return None
+
+
+def _feed_event_tokens(title: str, publisher: str = "") -> set[str]:
+    tokens = _fold(title).split()
+    if not tokens:
+        return set()
+    removed: set[int] = set()
+    for index, token in enumerate(tokens):
+        for place_tokens in _EVENT_PLACE_INDEX.get(token, []):
+            end = index + len(place_tokens)
+            if tuple(tokens[index:end]) != place_tokens:
+                continue
+            removed.update(range(index, end))
+            if index > 0 and tokens[index - 1] in {"i", "fra"}:
+                removed.add(index - 1)
+            break
+    outlet_tokens = _fold(publisher).split()
+    if outlet_tokens:
+        width = len(outlet_tokens)
+        for index in range(len(tokens) - width + 1):
+            if tokens[index:index + width] == outlet_tokens:
+                removed.update(range(index, index + width))
+    return {token for index, token in enumerate(tokens) if index not in removed}
+
+
+def _feed_event_date(item: dict[str, Any]) -> str | None:
+    raw_date = item.get("published_at") or item.get("candidate_date") or item.get("date")
+    parsed = _as_utc_datetime(raw_date)
+    return parsed.isoformat() if parsed is not None else (str(raw_date) if raw_date else None)
+
+
+def _feed_item_has_registered_phrase(profile: dict[str, Any], item: dict[str, Any]) -> bool:
+    phrase_tokens = _registered_name_tokens(profile)
+    return bool(phrase_tokens and _feed_phrase_matches(
+        phrase_tokens,
+        str(item.get("title") or ""),
+        str(item.get("description") or ""),
+    ))
+
+
+def _feed_same_event(profile: dict[str, Any], candidate: dict[str, Any], rejected: dict[str, Any]) -> bool:
+    candidate_tokens = _feed_event_tokens(str(candidate.get("title") or ""), str(candidate.get("publisher") or ""))
+    rejected_tokens = _feed_event_tokens(str(rejected.get("title") or ""), str(rejected.get("publisher") or ""))
+    union = candidate_tokens | rejected_tokens
+    if union and len(candidate_tokens & rejected_tokens) / len(union) >= 0.5:
+        return True
+    candidate_date = _feed_event_date(candidate)
+    rejected_date = _feed_event_date(rejected)
+    return bool(
+        candidate_date
+        and candidate_date == rejected_date
+        and _feed_item_has_registered_phrase(profile, candidate)
+        and _feed_item_has_registered_phrase(profile, rejected)
+    )
+
+
+def _filter_poisoned_feed_siblings(
+    profile: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    rejected_items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    if not news_poisoned_feed_enabled() or not rejected_items:
+        return candidates, 0
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for candidate in candidates:
+        if any(_feed_same_event(profile, candidate, rejected) for rejected in rejected_items):
+            dropped += 1
+        else:
+            kept.append(candidate)
+    return kept, dropped
 
 
 def _strip_feed_source_suffix(title: str, publisher: str) -> str:
@@ -249,6 +788,19 @@ def _strip_feed_source_suffix(title: str, publisher: str) -> str:
     if source and title.casefold().endswith((" - " + source).casefold()):
         return title[:-(len(source) + 3)].rstrip()
     return title
+
+
+def _feed_title_name_only(profile: dict[str, Any], title: str) -> bool:
+    if not news_name_only_title_guard_enabled():
+        return False
+    name_tokens = _registered_name_tokens(profile)
+    title_tokens = _fold(title).split()
+    if not name_tokens or not title_tokens:
+        return False
+    if title_tokens == name_tokens:
+        return True
+    legal_terms = set(_fold(profile.get("legal_form")).split()) | _LEGAL
+    return title_tokens == [*name_tokens, title_tokens[-1]] and title_tokens[-1] in legal_terms
 
 
 def google_news_direct_url_enabled(env: Any = None) -> bool:
@@ -285,7 +837,8 @@ def _feed_outlet_allowed(source_url: str) -> bool:
 
 def _feed_quote(exact: str, raw: bytes) -> dict[str, Any] | None:
     source = raw.decode("utf-8", errors="replace")
-    for candidate in (exact, html.escape(exact, quote=False), html.escape(exact, quote=True)):
+    numeric_entities = "".join(f"&#{ord(character)};" if ord(character) > 127 else character for character in str(exact))
+    for candidate in (exact, html.escape(exact, quote=False), html.escape(exact, quote=True), numeric_entities):
         quote = quote_for(candidate, source, text_view="raw")
         if quote:
             return quote
@@ -389,6 +942,18 @@ def news_orgnr_query_enabled(env: Any = None) -> bool:
     return str(values.get(NEWS_ORGNR_QUERY_ENV, "0")).strip() == "1"
 
 
+def bing_news_market_enabled(env: Any = None) -> bool:
+    """Use Bing's Norwegian RSS market unless explicitly rolled back."""
+    values = os.environ if env is None else env
+    return str(values.get(BING_NEWS_MARKET_ENV, "1")).strip() != "0"
+
+
+def bing_news_outlet_fix_enabled(env: Any = None) -> bool:
+    """Use Bing's namespaced source and decoded publisher host by default."""
+    values = os.environ if env is None else env
+    return str(values.get(BING_NEWS_OUTLET_FIX_ENV, "1")).strip() != "0"
+
+
 def _rss_response_error_kind(document: dict[str, Any] | None, metrics: dict[str, Any]) -> str | None:
     """Classify RSS endpoint failures before XML parsing can hide an HTML block page."""
     if not news_breaker_enhancements_enabled():
@@ -462,6 +1027,7 @@ def _search_google_feed_bytes(
         return [], report
     retrieved_at = str(document.get("retrieved_at") or utc_now())
     candidates: list[dict[str, Any]] = []
+    poisoned_items: list[dict[str, Any]] = []
     rejection_reasons: Counter[str] = Counter()
     for item in root.findall(".//item"):
         raw_title = (item.findtext("title") or "").strip()
@@ -479,8 +1045,19 @@ def _search_google_feed_bytes(
         reason: str | None = None
         if not title or not link or parsed_link.scheme not in {"http", "https"} or not parsed_link.hostname:
             reason = "feed_item_url_or_title_invalid"
+        elif _feed_title_name_only(profile, title):
+            reason = "feed_title_name_only"
         elif not _feed_identity_allowed(profile, title, description, publisher_name):
             reason = "feed_identity_gate"
+            poison_reason = _feed_poison_rejection_reason(profile, title, description, publisher_name)
+            if poison_reason:
+                poisoned_items.append({
+                    "title": title,
+                    "description": description,
+                    "publisher": publisher_name,
+                    "published_at": published_at,
+                    "poison_reason": poison_reason,
+                })
         elif not _feed_outlet_allowed(publisher_url):
             reason = "feed_outlet_not_no"
         elif not _feed_date_allowed(profile, published_at):
@@ -493,8 +1070,9 @@ def _search_google_feed_bytes(
             rejection_reasons[reason] += 1
             continue
         item_value = f"{title} ({published_at})"
-        candidates.append(
-            {
+        if len(candidates) < 3:
+            candidates.append(
+                {
                 "connector": "google_news_rss",
                 "query_kind": query_kind,
                 "feed_bytes": True,
@@ -522,10 +1100,11 @@ def _search_google_feed_bytes(
                 "extraction_method": "google_news_rss_feed_bytes",
                 "retrieved_at": retrieved_at,
                 "discovered_via": url,
-            }
-        )
-        if len(candidates) >= 3:
-            break
+                }
+            )
+    candidates, sibling_count = _filter_poisoned_feed_siblings(profile, candidates, poisoned_items)
+    if sibling_count:
+        rejection_reasons["sibling_contradicted"] += sibling_count
     report["candidates"] = len(candidates)
     if rejection_reasons:
         report["rejection_reasons"] = dict(rejection_reasons)
@@ -557,6 +1136,17 @@ def _bing_publisher_url(link: str) -> str | None:
     return publisher_url
 
 
+def _bing_source_node(item: ET.Element) -> ET.Element | None:
+    """Find Bing's Source child by local name, including namespaced RSS tags."""
+    if not bing_news_outlet_fix_enabled():
+        return item.find("source")
+    for child in item:
+        tag = child.tag
+        if isinstance(tag, str) and tag.rsplit("}", 1)[-1].casefold() == "source":
+            return child
+    return None
+
+
 def _search_bing_feed_bytes(
     profile: dict[str, Any],
     *,
@@ -567,7 +1157,10 @@ def _search_bing_feed_bytes(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Qualify Bing RSS items from feed bytes without fetching publisher pages."""
     query = query_text or f'"{_registered_name_phrase(profile)}"'
-    url = BING_NEWS_ENDPOINT + "?" + urllib.parse.urlencode({"q": query, "format": "rss"})
+    params = {"q": query, "format": "rss"}
+    if bing_news_market_enabled():
+        params["mkt"] = "nb-NO"
+    url = BING_NEWS_ENDPOINT + "?" + urllib.parse.urlencode(params)
     document, metrics = _fetch_bytes(
         url,
         timeout=timeout,
@@ -598,13 +1191,14 @@ def _search_bing_feed_bytes(
         return [], report
     retrieved_at = str(document.get("retrieved_at") or utc_now())
     candidates: list[dict[str, Any]] = []
+    poisoned_items: list[dict[str, Any]] = []
     rejection_reasons: Counter[str] = Counter()
     for item in root.findall(".//item"):
         raw_title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         description = (item.findtext("description") or "").strip()
         pub_date_text = (item.findtext("pubDate") or "").strip()
-        source_node = item.find("source")
+        source_node = _bing_source_node(item)
         publisher_name = (source_node.text or "").strip() if source_node is not None else ""
         publisher_url = str(source_node.get("url") or "").strip() if source_node is not None else ""
         title = _strip_feed_source_suffix(raw_title, publisher_name)
@@ -613,9 +1207,20 @@ def _search_bing_feed_bytes(
         reason: str | None = None
         if not title or not publisher_article_url:
             reason = "bing_redirect_url_invalid"
+        elif _feed_title_name_only(profile, title):
+            reason = "feed_title_name_only"
         elif not _feed_identity_allowed(profile, title, description, publisher_name):
             reason = "feed_identity_gate"
-        elif not _feed_outlet_allowed(publisher_url):
+            poison_reason = _feed_poison_rejection_reason(profile, title, description, publisher_name)
+            if poison_reason:
+                poisoned_items.append({
+                    "title": title,
+                    "description": description,
+                    "publisher": publisher_name,
+                    "published_at": published_at,
+                    "poison_reason": poison_reason,
+                })
+        elif not _feed_outlet_allowed(publisher_article_url if bing_news_outlet_fix_enabled() else publisher_url):
             reason = "feed_outlet_not_no"
         elif not _feed_date_allowed(profile, published_at):
             reason = "feed_date_gate"
@@ -631,8 +1236,9 @@ def _search_bing_feed_bytes(
         if reason:
             rejection_reasons[reason] += 1
             continue
-        candidates.append(
-            {
+        if len(candidates) < 3:
+            candidates.append(
+                {
                 "connector": "bing_news_rss",
                 "query_kind": query_kind,
                 "feed_bytes": True,
@@ -659,10 +1265,11 @@ def _search_bing_feed_bytes(
                 "extraction_method": "bing_news_rss_feed_bytes",
                 "retrieved_at": retrieved_at,
                 "discovered_via": url,
-            }
-        )
-        if len(candidates) >= 3:
-            break
+                }
+            )
+    candidates, sibling_count = _filter_poisoned_feed_siblings(profile, candidates, poisoned_items)
+    if sibling_count:
+        rejection_reasons["sibling_contradicted"] += sibling_count
     report["candidates"] = len(candidates)
     if rejection_reasons:
         report["rejection_reasons"] = dict(rejection_reasons)
@@ -695,7 +1302,8 @@ def _search_google(profile: dict[str, Any], *, timeout: float, request_policy: A
         link = (item.findtext("link") or "").strip()
         publisher = (item.findtext("source") or "").strip()
         description = (item.findtext("description") or "").strip()
-        if link and title and _feed_identity_allowed(profile, title, description, publisher):
+        title = _strip_feed_source_suffix(title, publisher)
+        if link and title and not _feed_title_name_only(profile, title) and _feed_identity_allowed(profile, title, description, publisher):
             candidates.append({"connector": "google_news_rss", "query_kind": query_kind, "search_url": url, "candidate_url": link, "title": title, "description": description, "publisher": publisher, "candidate_date": _published_at(item.findtext("pubDate"))})
     report["candidates"] = len(candidates[:8])
     return candidates[:8], report
@@ -724,8 +1332,10 @@ def _search_gdelt(profile: dict[str, Any], *, timeout: float, request_policy: An
         title = str(item.get("title") or "").strip()
         link = str(item.get("url") or "").strip()
         description = str(item.get("snippet") or "")
-        if link and title and _feed_identity_allowed(profile, title, description, str(item.get("domain") or "")):
-            candidates.append({"connector": "gdelt_news", "query_kind": query_kind, "search_url": url, "candidate_url": link, "title": title, "description": description, "publisher": str(item.get("domain") or ""), "candidate_date": _published_at(item.get("seendate"))})
+        publisher = str(item.get("domain") or "")
+        title = _strip_feed_source_suffix(title, publisher)
+        if link and title and not _feed_title_name_only(profile, title) and _feed_identity_allowed(profile, title, description, publisher):
+            candidates.append({"connector": "gdelt_news", "query_kind": query_kind, "search_url": url, "candidate_url": link, "title": title, "description": description, "publisher": publisher, "candidate_date": _published_at(item.get("seendate"))})
     return candidates[:8], {"source": "gdelt_news", "candidates": len(candidates[:8]), "metrics": metrics}
 
 
@@ -911,11 +1521,31 @@ def _circuit_failure(report: dict[str, Any]) -> bool:
 
 
 def _news_dedup_key(item: dict[str, Any]) -> tuple[str, str]:
-    title = _fold(item.get("title"))
+    title = _news_title_key(item)
     raw_date = item.get("published_at") or item.get("date") or item.get("candidate_date") or ""
     parsed = _as_utc_datetime(raw_date)
     date = parsed.date().isoformat() if parsed else str(raw_date)[:10]
     return title, date
+
+
+def _news_title_key(item: dict[str, Any]) -> str:
+    return _fold(item.get("title"))
+
+
+def _news_chronological_key(item: dict[str, Any]) -> tuple[int, str, str, str, str]:
+    raw_date = item.get("published_at") or item.get("date") or item.get("candidate_date") or ""
+    parsed = _as_utc_datetime(raw_date)
+    if parsed is not None:
+        date_kind, date_value = 0, parsed.isoformat()
+    else:
+        date_kind, date_value = 1, str(raw_date)
+    return (
+        date_kind,
+        date_value,
+        str(item.get("url") or item.get("candidate_url") or ""),
+        str(item.get("connector") or ""),
+        _news_title_key(item),
+    )
 
 
 def _record_circuit_failure(state: dict[str, Any], report: dict[str, Any], *, company: str | None = None) -> None:
@@ -1094,16 +1724,20 @@ def collect_third_party_news(
     for source, rows in candidates_by_source.items():
         metrics["source_yield"].setdefault(source, {"candidates": 0, "verified": 0, "published": 0})["candidates"] = len(rows)
     metrics["candidates"] = sum(len(rows) for rows in candidates_by_source.values())
+    title_dedup = news_title_dedup_enabled()
     seen_urls: set[str] = set()
     qualified: list[dict[str, Any]] = []
+    qualified_by_title: dict[str, dict[str, Any]] = {}
     existing_activity = (profile.get("evidence") or {}).get("public_activity") if isinstance(profile.get("evidence"), dict) else None
     existing_items = ((existing_activity or {}).get("value") or {}).get("items") if isinstance(existing_activity, dict) else []
+    existing_title_keys = {_news_title_key(item) for item in existing_items if isinstance(item, dict)}
     seen_article_keys = {_news_dedup_key(item) for item in existing_items if isinstance(item, dict)}
     feed_published: dict[str, int] = {"google_news_rss": 0, "bing_news_rss": 0}
-    for candidate in sorted(candidates, key=lambda item: (str(item.get("candidate_date") or ""), str(item.get("candidate_url") or ""), str(item.get("connector") or "")), reverse=True):
+    for candidate in sorted(candidates, key=_news_chronological_key, reverse=not title_dedup):
         target = str(candidate.get("candidate_url") or "")
         source = str(candidate.get("connector") or "")
-        if target in seen_urls or time.monotonic() >= local_deadline or len(qualified) >= 10 or circuits.get(source, {}).get("open"):
+        qualified_count = len(qualified_by_title) if title_dedup else len(qualified)
+        if target in seen_urls or time.monotonic() >= local_deadline or qualified_count >= 10 or circuits.get(source, {}).get("open"):
             continue
         if candidate.get("feed_bytes") and feed_published.get(source, 0) >= 3:
             continue
@@ -1118,12 +1752,25 @@ def collect_third_party_news(
         _record_circuit_failure(circuits.setdefault(source, {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None}), report, company=_org(profile))
         publish_shared_state(source)
         if article:
-            article_key = _news_dedup_key(article)
-            if article_key in seen_article_keys:
-                metrics["rejection_reasons"]["duplicate_title_date"] += 1
-                continue
-            seen_article_keys.add(article_key)
-            qualified.append(article)
+            if title_dedup:
+                title_key = _news_title_key(article)
+                if title_key in existing_title_keys:
+                    metrics["rejection_reasons"]["duplicate_title"] += 1
+                    continue
+                previous = qualified_by_title.get(title_key)
+                if previous is not None:
+                    if _news_chronological_key(article) < _news_chronological_key(previous):
+                        qualified_by_title[title_key] = article
+                    metrics["rejection_reasons"]["duplicate_title"] += 1
+                    continue
+                qualified_by_title[title_key] = article
+            else:
+                article_key = _news_dedup_key(article)
+                if article_key in seen_article_keys:
+                    metrics["rejection_reasons"]["duplicate_title_date"] += 1
+                    continue
+                seen_article_keys.add(article_key)
+                qualified.append(article)
             if candidate.get("feed_bytes"):
                 feed_published[source] = feed_published.get(source, 0) + 1
             metrics["verified"] += 1
@@ -1134,16 +1781,27 @@ def collect_third_party_news(
         metrics["requests"] += int(publisher_metrics.get("requests") or 0)
         metrics["bytes"] += int(publisher_metrics.get("bytes") or 0)
         metrics["latencies_ms"].extend(publisher_metrics.get("latencies_ms") or [])
+    if title_dedup:
+        qualified = list(qualified_by_title.values())
     published: list[dict[str, Any]] = []
     seen_article_urls: set[str] = set()
+    seen_article_titles: set[str] = set()
     seen_article_keys: set[tuple[str, str]] = set()
     for article in sorted(qualified, key=lambda item: (str(item.get("published_at") or item.get("date") or ""), str(item.get("url") or ""), _fold(item.get("title"))), reverse=True):
         article_url = str(article.get("url") or "")
         article_key = _news_dedup_key(article)
-        if article_url in seen_article_urls or article_key in seen_article_keys:
+        article_title = _news_title_key(article)
+        if title_dedup:
+            duplicate = article_title in seen_article_titles
+        else:
+            duplicate = article_key in seen_article_keys
+        if article_url in seen_article_urls or duplicate:
             continue
         seen_article_urls.add(article_url)
-        seen_article_keys.add(article_key)
+        if title_dedup:
+            seen_article_titles.add(article_title)
+        else:
+            seen_article_keys.add(article_key)
         published.append(article)
         source = str(article.get("connector") or "")
         metrics["source_yield"].setdefault(source, {"candidates": 0, "verified": 0, "published": 0})["published"] += 1
@@ -1172,13 +1830,24 @@ def attach_third_party_news(profile: dict[str, Any], items: list[dict[str, Any]]
     existing = records.get("public_activity") if isinstance(records.get("public_activity"), dict) else None
     existing_value = (existing or {}).get("value") if isinstance(existing, dict) else {}
     existing_items = list(existing_value.get("items") or []) if isinstance(existing_value, dict) else []
-    seen = {_news_dedup_key(item) for item in existing_items if isinstance(item, dict)}
-    merged = [*existing_items]
-    for item in items:
-        key = _news_dedup_key(item)
-        if key not in seen:
-            merged.append(item)
-            seen.add(key)
+    if news_title_dedup_enabled():
+        merged_by_title: dict[str, dict[str, Any]] = {}
+        for item in [*existing_items, *items]:
+            if not isinstance(item, dict):
+                continue
+            key = _news_title_key(item)
+            previous = merged_by_title.get(key)
+            if previous is None or _news_chronological_key(item) < _news_chronological_key(previous):
+                merged_by_title[key] = item
+        merged = list(merged_by_title.values())
+    else:
+        seen = {_news_dedup_key(item) for item in existing_items if isinstance(item, dict)}
+        merged = [*existing_items]
+        for item in items:
+            key = _news_dedup_key(item)
+            if key not in seen:
+                merged.append(item)
+                seen.add(key)
     merged.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("url") or "")), reverse=True)
     if existing is None:
         first = items[0]
@@ -1206,16 +1875,51 @@ __all__ = [
     "GOOGLE_NEWS_ENDPOINT",
     "BING_NEWS_ENDPOINT",
     "BING_NEWS_ENV",
+    "BING_NEWS_MARKET_ENV",
+    "BING_NEWS_OUTLET_FIX_ENV",
     "GOOGLE_DIRECT_URL_ENV",
     "NEWS_BREAKER_ENHANCEMENTS_ENV",
+    "NEWS_HOLDING_GUARD_ENV",
+    "NEWS_LOCATION_OUTSIDE_NAME_ENV",
+    "NEWS_NAME_ONLY_TITLE_ENV",
+    "NEWS_OWN_LEGAL_FORM_ENV",
+    "NEWS_CAPITALISED_NEIGHBOUR_ENV",
+    "NEWS_CONTRADICTING_PLACE_ENV",
+    "NEWS_SINGLE_TOKEN_CAPITALISED_ENV",
+    "NEWS_TITLE_DEDUP_ENV",
+    "NEWS_POISONED_FEED_ENV",
+    "NEWS_NAME_COLLISION_ENV",
+    "NEWS_REGION_GUARD_ENV",
+    "NEWS_NORWEGIAN_LETTERS_ENV",
     "NEWS_ORGNR_QUERY_ENV",
+    "NEWS_PERSON_NAME_GUARD_ENV",
+    "NEWS_SEGMENT_GATE_ENV",
+    "NEWS_UPPERCASE_LEGAL_FORM_ENV",
     "NEWS_EXACT_GATE_ENV",
+    "NORWEGIAN_GIVEN_NAMES",
     "attach_third_party_news",
     "bing_news_enabled",
+    "bing_news_market_enabled",
+    "bing_news_outlet_fix_enabled",
     "collect_third_party_news",
     "google_news_direct_url_enabled",
     "news_breaker_enhancements_enabled",
     "news_exact_gate_enabled",
+    "news_holding_guard_enabled",
+    "news_location_outside_name_enabled",
+    "news_name_only_title_guard_enabled",
+    "news_own_legal_form_enabled",
+    "news_capitalised_neighbour_enabled",
+    "news_contradicting_place_enabled",
+    "news_single_token_capitalised_enabled",
+    "news_title_dedup_enabled",
+    "news_poisoned_feed_enabled",
+    "news_name_collision_enabled",
+    "news_region_guard_enabled",
+    "news_norwegian_letters_enabled",
     "news_orgnr_query_enabled",
+    "news_person_name_guard_enabled",
+    "news_segment_gate_enabled",
+    "news_uppercase_legal_form_enabled",
     "third_party_news_enabled",
 ]

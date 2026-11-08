@@ -71,6 +71,7 @@ Useful flags and environment overrides:
 | Wikidata P2333/P856 cache | Exact organisation-number candidate nomination | Optional declared CC0 cache; live identity proof is still required |
 | `data/website-candidate-seeds.json.gz` | Kilde-derived website candidate nomination only | Default-on S50/S51 fill-only artifact; strong `crawl_orgnr`/`commoncrawl` seeds may fetch up to 3 identity pages, weak seeds remain homepage-only; the S51 final publish gate still applies; derived database under ODbL with upstream/source terms in [`data/website-candidate-seeds.LICENSE.md`](data/website-candidate-seeds.LICENSE.md) |
 | `data/overture-website-seeds.json.gz` | Overture place website nomination matched to one Brreg name+postcode | Default-on fill-only candidate artifact from release `2026-10-21.0`; CDLA-Permissive-2.0, with input/output hashes and the licence recorded in [`data/overture-website-seeds.meta.json`](data/overture-website-seeds.meta.json) |
+| `data/norwegian-news-places.json.gz` | Deterministic Brreg municipality and postal-town vocabulary for third-party-news precision gates | Committed, streamed from `data/brreg-enheter.csv`; input/output hashes and field counts are recorded in [`data/norwegian-news-places.meta.json`](data/norwegian-news-places.meta.json) |
 | Company-controlled live pages | Published website, social, hiring and own-site activity evidence | Re-fetched under SSRF/robots/identity/domain-uniqueness gates with dated URL, hash and quote |
 
 The S47/S49 seed artifacts are not evidence and do not bypass any gate. Seeds

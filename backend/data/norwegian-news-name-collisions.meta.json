@@ -1,0 +1,14 @@
+{
+  "active_name_count": 1120978,
+  "active_rows_with_names": 1164397,
+  "artifact": "data/norwegian-news-name-collisions.json.gz",
+  "built_at": "2026-11-08T13:03:44.504070Z",
+  "collision_name_count": 89974,
+  "collision_owner_count": 874403,
+  "input": "data/brreg-enheter.csv",
+  "input_sha256": "8483831efe73d873460e4c6765c98f46a1937a59b763c074ea32a6d2e657bc70",
+  "output": "data/norwegian-news-name-collisions.json.gz",
+  "output_sha256": "6e05a15db1f894d20807a194eae465d23ebb7c3b7dfa3430e08c491c65811fa1",
+  "rows": 1176725,
+  "schema": 1
+}

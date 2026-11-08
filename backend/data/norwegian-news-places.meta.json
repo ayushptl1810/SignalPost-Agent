@@ -1,0 +1,20 @@
+{
+  "fields": [
+    "forretningsadresse.kommune",
+    "forretningsadresse.poststed",
+    "postadresse.kommune",
+    "postadresse.poststed"
+  ],
+  "forretningsadresse.kommune_rows": 1113684,
+  "forretningsadresse.poststed_rows": 1157957,
+  "input": "data/brreg-enheter.csv",
+  "input_sha256": "8483831efe73d873460e4c6765c98f46a1937a59b763c074ea32a6d2e657bc70",
+  "output": "data/norwegian-news-places.json.gz",
+  "output_sha256": "4ec0aab1e734960b6d772447119bfcfd0ff71e8f942aea547e69db34249b71ea",
+  "place_count": 28130,
+  "postadresse.kommune_rows": 194610,
+  "postadresse.poststed_rows": 203984,
+  "rows": 1176725,
+  "rows_with_places": 1176713,
+  "schema": 1
+}

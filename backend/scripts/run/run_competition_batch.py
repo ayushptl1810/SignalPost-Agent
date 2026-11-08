@@ -71,6 +71,7 @@ SEED_RUN_COUNTER_KEYS = (
     "seed_fetch_errors",
     "seed_fetch_timeouts",
 )
+OVERTURE_REPORT_ENV = "SIGNALPOST_OVERTURE_REPORT"
 
 
 def _is_name_derived_source(source: Any) -> bool:
@@ -90,6 +91,36 @@ def _accepted_seed_source_counts(profiles: list[dict[str, Any]]) -> dict[str, in
             for tag in tags:
                 counts[tag] += 1
     return dict(sorted(counts.items()))
+
+
+def overture_seed_report_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Keep the Overture report-only projection enabled unless rolled back."""
+    values = os.environ if env is None else env
+    return str(values.get(OVERTURE_REPORT_ENV, "1")).strip() != "0"
+
+
+def _overture_seed_report_counts(profiles: list[dict[str, Any]], *, enabled: bool | None = None) -> dict[str, int]:
+    """Project Overture counters from merged seed result rows without changing discovery."""
+    counts = {"seeds_consulted": 0, "seeds_published": 0, "verified": 0}
+    if enabled is None:
+        enabled = overture_seed_report_enabled()
+    if not enabled:
+        return counts
+    for profile in profiles:
+        for candidate in (profile.get("discovery") or {}).get("candidates") or []:
+            if not isinstance(candidate, dict) or candidate.get("source") != "candidate_seed_file":
+                continue
+            tags = {str(tag) for tag in candidate.get("seed_sources") or [] if str(tag)}
+            if not any(tag.startswith("overture_") for tag in tags):
+                continue
+            if candidate.get("block_reason") == "other_source_published":
+                continue
+            counts["seeds_consulted"] += 1
+            if candidate.get("website_status") == "available":
+                counts["verified"] += 1
+            if candidate.get("state") == "available":
+                counts["seeds_published"] += 1
+    return counts
 
 
 def _load_candidate_seed_sources(
@@ -2112,6 +2143,7 @@ def main() -> None:
         },
         "overture_seed_file": {
             "enabled": bool(overture_seed_stats.get("enabled")),
+            "report_enabled": overture_seed_report_enabled(),
             "default_enabled": bool(overture_seeds_enabled()),
             "default_path": str(DEFAULT_OVERTURE_SEED_PATH),
             "path": overture_seed_stats.get("path"),
@@ -2803,6 +2835,7 @@ def main() -> None:
     t7_source_stats["overture_seed_file"]["accepted_by_source"] = {
         source: count for source, count in accepted_seed_sources.items() if source.startswith("overture_")
     }
+    t7_source_stats["overture_seed_file"].update(_overture_seed_report_counts(ordered_profiles))
     registry_live_failures = [
         {"organisation_number": profile.get("organisation_number"), "status": (profile.get("evidence", {}).get("registry_live") or {}).get("status"), "note": (profile.get("evidence", {}).get("registry_live") or {}).get("note")}
         for profile in ordered_profiles
