@@ -81,7 +81,7 @@ def test_feed_bytes_integration_keeps_rss_url_hash_and_quotes_in_dated_news() ->
     def fetch(url: str, **_kwargs):
         return _document(raw), {"requests": 1, "bytes": len(raw), "latencies_ms": [1], "url": url}
 
-    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_NEWS_FEED_BYTES": "1"}), patch.object(third_party_news, "_fetch_bytes", side_effect=fetch), patch.object(third_party_news, "_search_gdelt", return_value=([], {"source": "gdelt_news", "candidates": 0, "metrics": {}})):
+    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_NEWS_FEED_BYTES": "1", "SIGNALPOST_BING_NEWS": "0"}), patch.object(third_party_news, "_fetch_bytes", side_effect=fetch), patch.object(third_party_news, "_search_gdelt", return_value=([], {"source": "gdelt_news", "candidates": 0, "metrics": {}})):
         profile = _profile()
         items, metrics = third_party_news.collect_third_party_news(
             profile,
@@ -162,9 +162,10 @@ def test_feed_bytes_caps_items_at_three() -> None:
     assert len(rows) == 3
 
 
-def test_feed_bytes_switch_is_default_off() -> None:
-    assert third_party_news.news_feed_bytes_enabled({}) is False
-    with patch.dict(os.environ, {"SIGNALPOST_NEWS_FEED_BYTES": "0"}, clear=False), patch.object(third_party_news, "_search_google_feed_bytes") as feed, patch.object(third_party_news, "_fetch_bytes", return_value=(None, {"error": "fixture"})):
+def test_feed_bytes_switch_is_default_on_and_explicit_zero_is_a_kill_switch() -> None:
+    assert third_party_news.news_feed_bytes_enabled({}) is True
+    assert third_party_news.news_feed_bytes_enabled({"SIGNALPOST_NEWS_FEED_BYTES": "0"}) is False
+    with patch.dict(os.environ, {"SIGNALPOST_NEWS_FEED_BYTES": "0"}, clear=True), patch.object(third_party_news, "_search_google_feed_bytes") as feed, patch.object(third_party_news, "_fetch_bytes", return_value=(None, {"error": "fixture"})):
         rows, _report = third_party_news._search_google(_profile(), timeout=1.0)
     feed.assert_not_called()
     assert rows == []

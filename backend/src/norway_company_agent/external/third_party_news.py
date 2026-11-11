@@ -58,6 +58,9 @@ NEWS_TITLE_DEDUP_ENV = "SIGNALPOST_NEWS_TITLE_DEDUP"
 NEWS_POISONED_FEED_ENV = "SIGNALPOST_NEWS_POISONED_FEED"
 NEWS_NAME_COLLISION_ENV = "SIGNALPOST_NEWS_NAME_COLLISION"
 NEWS_REGION_GUARD_ENV = "SIGNALPOST_NEWS_REGION_GUARD"
+NEWS_DIAGNOSTICS_ENV = "SIGNALPOST_NEWS_DIAGNOSTICS"
+NEWS_ONE_WAY_FOLD_ENV = "SIGNALPOST_NEWS_ONE_WAY_FOLD"
+NEWS_ADDRESS_VENUE_GUARD_ENV = "SIGNALPOST_NEWS_ADDRESS_VENUE_GUARD"
 NORWEGIAN_GIVEN_NAMES_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-given-names.txt"
 NORWEGIAN_PLACE_SET_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-news-places.json.gz"
 NORWEGIAN_NAME_COLLISION_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-news-name-collisions.json.gz"
@@ -172,12 +175,61 @@ def news_region_guard_enabled(env: Any = None) -> bool:
     return str(values.get(NEWS_REGION_GUARD_ENV, "1")).strip() != "0"
 
 
+def news_diagnostics_enabled(env: Any = None) -> bool:
+    """Report news-stage skips and preserve feed candidates after the deadline."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_DIAGNOSTICS_ENV, "1")).strip() != "0"
+
+
+def news_one_way_fold_enabled(env: Any = None) -> bool:
+    """Allow registered Norwegian letters to match their ASCII spellings only."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_ONE_WAY_FOLD_ENV, "1")).strip() != "0"
+
+
+def news_address_venue_guard_enabled(env: Any = None) -> bool:
+    """Reject address and venue uses of a name without its legal form."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_ADDRESS_VENUE_GUARD_ENV, "1")).strip() != "0"
+
+
 def _fold(value: Any) -> str:
     text = str(value or "")
     if news_norwegian_letters_enabled():
         text = text.translate(str.maketrans({"æ": "ae", "Æ": "Ae", "ø": "o", "Ø": "O", "å": "a", "Å": "A"}))
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().casefold()
     return " ".join(re.findall(r"[a-z0-9]+", text))
+
+
+def _fold_token_preserving_norwegian(value: Any) -> str:
+    """Fold a token while retaining æ/ø/å as distinct text characters."""
+    text = str(value or "").casefold()
+    protected = {"æ": "\ue000", "ø": "\ue001", "å": "\ue002"}
+    for original, marker in protected.items():
+        text = text.replace(original, marker)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(character for character in text if not unicodedata.combining(character))
+    for original, marker in protected.items():
+        text = text.replace(marker, original)
+    return "".join(re.findall(r"[a-z0-9æøå]", text))
+
+
+def _registered_name_token_variants(profile: dict[str, Any]) -> list[frozenset[str]] | None:
+    """Return one-way matching variants for the registered name's core tokens."""
+    if not news_one_way_fold_enabled() or not news_norwegian_letters_enabled():
+        return None
+    raw_tokens = _registered_name_query_tokens(profile)
+    variants: list[frozenset[str]] = []
+    replacements = {"æ": "ae", "ø": "o", "å": "a"}
+    for raw_token in raw_tokens:
+        base = _fold_token_preserving_norwegian(raw_token)
+        expanded = {""}
+        for character in base:
+            replacement = replacements.get(character)
+            options = (character, replacement) if replacement is not None else (character,)
+            expanded = {prefix + option for prefix in expanded for option in options}
+        variants.append(frozenset(expanded))
+    return variants
 
 
 def _load_norwegian_given_names(path: Path = NORWEGIAN_GIVEN_NAMES_PATH) -> frozenset[str]:
@@ -408,12 +460,24 @@ def _feed_phrase_matches(
     phrase_tokens: list[str],
     title: str,
     description: str,
+    *,
+    phrase_variants: list[frozenset[str]] | None = None,
 ) -> list[tuple[list[str], list[str], int]]:
     matches: list[tuple[list[str], list[str], int]] = []
     for segment in _feed_text_segments(title, description):
         original_tokens = re.findall(r"[^\W_]+", segment, flags=re.UNICODE)
         folded_tokens = [_fold(token) for token in original_tokens]
-        for position in _feed_phrase_positions(folded_tokens, phrase_tokens):
+        if phrase_variants is None:
+            positions = _feed_phrase_positions(folded_tokens, phrase_tokens)
+        else:
+            text_tokens = [_fold_token_preserving_norwegian(token) for token in original_tokens]
+            width = len(phrase_variants)
+            positions = [
+                index
+                for index in range(len(text_tokens) - width + 1)
+                if all(text_tokens[index + offset] in phrase_variants[offset] for offset in range(width))
+            ]
+        for position in positions:
             matches.append((original_tokens, folded_tokens, position))
     return matches
 
@@ -556,6 +620,30 @@ def _feed_legal_form_after_phrase(
     return False
 
 
+def _feed_address_or_venue_conflict(
+    matches: list[tuple[list[str], list[str], int]],
+    phrase_tokens: list[str],
+    legal_form_tokens: set[str],
+) -> bool:
+    """Detect a street number or locative venue use for a non-entity match."""
+    width = len(phrase_tokens)
+    for original_tokens, folded_tokens, position in matches:
+        if _feed_legal_form_after_phrase(
+            original_tokens,
+            folded_tokens,
+            [position],
+            phrase_tokens,
+            legal_form_tokens,
+        ):
+            continue
+        following_index = position + width
+        if following_index < len(original_tokens) and re.match(r"^\d", original_tokens[following_index]):
+            return True
+        if position > 0 and _fold(original_tokens[position - 1]) in {"i", "pa", "ved"}:
+            return True
+    return False
+
+
 def _person_name_company(profile: dict[str, Any]) -> bool:
     if not news_person_name_guard_enabled():
         return False
@@ -606,12 +694,23 @@ def _feed_identity_allowed(profile: dict[str, Any], title: str, description: str
     phrase_tokens = _registered_name_tokens(profile)
     if not phrase_tokens:
         return False
-    matches = _feed_phrase_matches(phrase_tokens, title, description)
+    matches = _feed_phrase_matches(
+        phrase_tokens,
+        title,
+        description,
+        phrase_variants=_registered_name_token_variants(profile),
+    )
     if not matches:
         return False
     registered_legal_terms = _registered_legal_form_tokens(profile)
     legal_terms = registered_legal_terms | _LEGAL
     rule_b_legal_terms = registered_legal_terms if news_own_legal_form_enabled() else legal_terms
+    if news_address_venue_guard_enabled() and _feed_address_or_venue_conflict(
+        matches,
+        phrase_tokens,
+        rule_b_legal_terms,
+    ):
+        return False
     if news_capitalised_neighbour_enabled() and _feed_capitalised_neighbour(
         matches,
         phrase_tokens,
@@ -683,7 +782,12 @@ def _feed_poison_rejection_reason(
     phrase_tokens = _registered_name_tokens(profile)
     if not phrase_tokens:
         return None
-    matches = _feed_phrase_matches(phrase_tokens, title, description)
+    matches = _feed_phrase_matches(
+        phrase_tokens,
+        title,
+        description,
+        phrase_variants=_registered_name_token_variants(profile),
+    )
     if not matches:
         return None
     registered_legal_terms = _registered_legal_form_tokens(profile)
@@ -747,6 +851,7 @@ def _feed_item_has_registered_phrase(profile: dict[str, Any], item: dict[str, An
         phrase_tokens,
         str(item.get("title") or ""),
         str(item.get("description") or ""),
+        phrase_variants=_registered_name_token_variants(profile),
     ))
 
 
@@ -917,7 +1022,7 @@ def _fetch_bytes(
 
 def news_feed_bytes_enabled(env: Any = None) -> bool:
     values = os.environ if env is None else env
-    return str(values.get(NEWS_FEED_BYTES_ENV, "0")).strip() == "1"
+    return str(values.get(NEWS_FEED_BYTES_ENV, "1")).strip() == "1"
 
 
 def news_exact_gate_enabled(env: Any = None) -> bool:
@@ -927,7 +1032,7 @@ def news_exact_gate_enabled(env: Any = None) -> bool:
 
 def bing_news_enabled(env: Any = None) -> bool:
     values = os.environ if env is None else env
-    return str(values.get(BING_NEWS_ENV, "0")).strip() == "1"
+    return str(values.get(BING_NEWS_ENV, "1")).strip() == "1"
 
 
 def news_breaker_enhancements_enabled(env: Any = None) -> bool:
@@ -1564,7 +1669,7 @@ def _record_circuit_failure(state: dict[str, Any], report: dict[str, Any], *, co
 
 def third_party_news_enabled(env: Any = None) -> bool:
     values = os.environ if env is None else env
-    return str(values.get("SIGNALPOST_THIRD_PARTY_NEWS", "0")).strip() == "1"
+    return str(values.get("SIGNALPOST_THIRD_PARTY_NEWS", "1")).strip() == "1"
 
 
 def collect_third_party_news(
@@ -1594,6 +1699,7 @@ def collect_third_party_news(
         "phase_timings_ms": {"activity": 0.0},
         "queries": {"gdelt_news": 0, "google_news_rss": 0, "bing_news_rss": 0},
         "circuit_breaker": {},
+        "skipped_reasons": [],
     }
     if not metrics["enabled"]:
         metrics["note"] = "SIGNALPOST_THIRD_PARTY_NEWS=0" + (" (default off)" if configured is None else "")
@@ -1620,10 +1726,52 @@ def collect_third_party_news(
     candidates_by_source: dict[str, list[dict[str, Any]]] = {source: [] for source in ("gdelt_news", "google_news_rss", "bing_news_rss")}
     seen_nominations: dict[str, set[tuple[str, str]]] = {source: set() for source in ("gdelt_news", "google_news_rss", "bing_news_rss")}
     circuits: dict[str, dict[str, Any]] = {
-        "gdelt_news": {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None},
-        "google_news_rss": {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None},
-        "bing_news_rss": {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None},
+        "gdelt_news": {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None, "requests": 0, "skipped_deadline": 0, "skipped_circuit_open": 0},
+        "google_news_rss": {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None, "requests": 0, "skipped_deadline": 0, "skipped_circuit_open": 0},
+        "bing_news_rss": {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None, "requests": 0, "skipped_deadline": 0, "skipped_circuit_open": 0},
     }
+    source_diagnostics: dict[str, dict[str, Any]] = {
+        source: {"requests": 0, "skipped_deadline": 0, "skipped_circuit_open": 0, "errors_by_kind": Counter()}
+        for source in circuits
+    }
+    skipped_reasons: set[str] = set()
+
+    def source_state(source: str) -> dict[str, Any]:
+        return circuits.setdefault(
+            source,
+            {
+                "open": False,
+                "consecutive_failures": 0,
+                "errors_by_kind": {},
+                "circuit_opened_at_company": None,
+                "requests": 0,
+                "skipped_deadline": 0,
+                "skipped_circuit_open": 0,
+            },
+        )
+
+    def record_skip(source: str, reason: str) -> None:
+        if not news_diagnostics_enabled():
+            return
+        state = source_state(source)
+        state[reason] = int(state.get(reason) or 0) + 1
+        source_diagnostics.setdefault(source, {"requests": 0, "skipped_deadline": 0, "skipped_circuit_open": 0, "errors_by_kind": Counter()})[reason] += 1
+        metrics["rejection_reasons"][reason] += 1
+        skipped_reasons.add(f"{source}:{reason}")
+
+    def record_requests(source: str, report: dict[str, Any]) -> None:
+        request_count = int((report.get("metrics") or {}).get("requests") or 0)
+        if news_diagnostics_enabled():
+            state = source_state(source)
+            state["requests"] = int(state.get("requests") or 0) + request_count
+            source_diagnostics.setdefault(source, {"requests": 0, "skipped_deadline": 0, "skipped_circuit_open": 0, "errors_by_kind": Counter()})["requests"] += request_count
+
+    def record_failure(source: str, report: dict[str, Any]) -> None:
+        failure_kind = _circuit_failure_kind(report)
+        if failure_kind and news_diagnostics_enabled():
+            errors = source_diagnostics.setdefault(source, {"requests": 0, "skipped_deadline": 0, "skipped_circuit_open": 0, "errors_by_kind": Counter()})["errors_by_kind"]
+            errors[failure_kind] += 1
+        _record_circuit_failure(source_state(source), report, company=_org(profile))
 
     def hydrate_shared_state(source: str) -> None:
         if shared_circuit is None:
@@ -1635,7 +1783,7 @@ def collect_third_party_news(
                 shared = shared_circuit.get(source)
         if not isinstance(shared, dict):
             return
-        local = circuits.setdefault(source, {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None})
+        local = source_state(source)
         local.update({key: value for key, value in shared.items() if key != "shared"})
         local["errors_by_kind"] = dict(shared.get("errors_by_kind") or {})
 
@@ -1666,17 +1814,24 @@ def collect_third_party_news(
         searcher_list.append(("bing_news_rss", _search_bing))
     searcher_list.append(("gdelt_news", _search_gdelt))
     searchers = tuple(searcher_list)
+    query_terms = _query_terms(profile)
     for source, search in searchers:
         hydrate_shared_state(source)
         if shared_open(source):
             circuits[source]["open"] = True
             circuits[source]["shared"] = True
+            for _query_kind, _query_text in query_terms:
+                record_skip(source, "skipped_circuit_open")
             continue
-        for query_kind, query_text in _query_terms(profile):
-            if time.monotonic() >= local_deadline or circuits[source]["open"] or shared_open(source):
+        for query_kind, query_text in query_terms:
+            if circuits[source]["open"] or shared_open(source):
                 if shared_open(source):
                     circuits[source]["open"] = True
                     circuits[source]["shared"] = True
+                record_skip(source, "skipped_circuit_open")
+                break
+            if time.monotonic() >= local_deadline:
+                record_skip(source, "skipped_deadline")
                 break
             remaining = max(0.1, local_deadline - time.monotonic())
             try:
@@ -1693,11 +1848,12 @@ def collect_third_party_news(
             metrics["queries"][source] = int(metrics["queries"].get(source) or 0) + 1
             search_metrics = report.get("metrics") or {}
             metrics["requests"] += int(search_metrics.get("requests") or 0)
+            record_requests(source, report)
             metrics["bytes"] += int(search_metrics.get("bytes") or 0)
             metrics["latencies_ms"].extend(search_metrics.get("latencies_ms") or [])
             for reason, count in (report.get("rejection_reasons") or {}).items():
                 metrics["rejection_reasons"][str(reason)] += int(count or 0)
-            _record_circuit_failure(circuits.setdefault(source, {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None}), report, company=_org(profile))
+            record_failure(source, report)
             publish_shared_state(source)
             source_bucket = candidates_by_source.setdefault(source, [])
             seen = seen_nominations.setdefault(source, set())
@@ -1737,10 +1893,17 @@ def collect_third_party_news(
         target = str(candidate.get("candidate_url") or "")
         source = str(candidate.get("connector") or "")
         qualified_count = len(qualified_by_title) if title_dedup else len(qualified)
-        if target in seen_urls or time.monotonic() >= local_deadline or qualified_count >= 10 or circuits.get(source, {}).get("open"):
+        if target in seen_urls or qualified_count >= 10:
             continue
         if candidate.get("feed_bytes") and feed_published.get(source, 0) >= 3:
             continue
+        if not candidate.get("feed_bytes") or not news_diagnostics_enabled():
+            if circuits.get(source, {}).get("open"):
+                record_skip(source, "skipped_circuit_open")
+                continue
+            if time.monotonic() >= local_deadline:
+                record_skip(source, "skipped_deadline")
+                continue
         seen_urls.add(target)
         if candidate.get("feed_bytes"):
             # The RSS response itself is the verified source for this opt-in
@@ -1749,7 +1912,7 @@ def collect_third_party_news(
             article, report = dict(candidate), {"reason": "verified"}
         else:
             article, report = _qualify_candidate(profile, candidate, timeout=min(timeout, max(0.1, local_deadline - time.monotonic())), request_policy=request_policy, fetcher=publisher_fetcher)
-        _record_circuit_failure(circuits.setdefault(source, {"open": False, "consecutive_failures": 0, "errors_by_kind": {}, "circuit_opened_at_company": None}), report, company=_org(profile))
+        record_failure(source, report)
         publish_shared_state(source)
         if article:
             if title_dedup:
@@ -1779,6 +1942,7 @@ def collect_third_party_news(
             metrics["rejection_reasons"][str(report.get("reason") or "publisher_rejected")] += 1
         publisher_metrics = (report.get("metrics") or {}) if isinstance(report, dict) else {}
         metrics["requests"] += int(publisher_metrics.get("requests") or 0)
+        record_requests(source, report)
         metrics["bytes"] += int(publisher_metrics.get("bytes") or 0)
         metrics["latencies_ms"].extend(publisher_metrics.get("latencies_ms") or [])
     if title_dedup:
@@ -1812,6 +1976,16 @@ def collect_third_party_news(
         source: {**dict(state), "errors_by_kind": dict(sorted((state.get("errors_by_kind") or {}).items()))}
         for source, state in sorted(circuits.items())
     }
+    metrics["source_diagnostics"] = {
+        source: {
+            "requests": int(values.get("requests") or 0),
+            "skipped_deadline": int(values.get("skipped_deadline") or 0),
+            "skipped_circuit_open": int(values.get("skipped_circuit_open") or 0),
+            "errors_by_kind": dict(sorted((values.get("errors_by_kind") or {}).items())),
+        }
+        for source, values in sorted(source_diagnostics.items())
+    }
+    metrics["skipped_reasons"] = sorted(skipped_reasons)
     metrics["rejection_reasons"] = dict(sorted(metrics["rejection_reasons"].items()))
     metrics["elapsed_seconds"] = round(time.monotonic() - started, 3)
     return published, metrics
@@ -1890,6 +2064,9 @@ __all__ = [
     "NEWS_POISONED_FEED_ENV",
     "NEWS_NAME_COLLISION_ENV",
     "NEWS_REGION_GUARD_ENV",
+    "NEWS_DIAGNOSTICS_ENV",
+    "NEWS_ONE_WAY_FOLD_ENV",
+    "NEWS_ADDRESS_VENUE_GUARD_ENV",
     "NEWS_NORWEGIAN_LETTERS_ENV",
     "NEWS_ORGNR_QUERY_ENV",
     "NEWS_PERSON_NAME_GUARD_ENV",
@@ -1916,6 +2093,9 @@ __all__ = [
     "news_poisoned_feed_enabled",
     "news_name_collision_enabled",
     "news_region_guard_enabled",
+    "news_diagnostics_enabled",
+    "news_one_way_fold_enabled",
+    "news_address_venue_guard_enabled",
     "news_norwegian_letters_enabled",
     "news_orgnr_query_enabled",
     "news_person_name_guard_enabled",

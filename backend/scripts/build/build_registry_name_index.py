@@ -24,7 +24,10 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from norway_company_agent.core.orgnumber import digits_only  # noqa: E402
+from norway_company_agent.core.identity import LEGAL_AND_GENERIC  # noqa: E402
+from norway_company_agent.core.text import fold_tokens  # noqa: E402
 from norway_company_agent.web.name_index import (  # noqa: E402
+    G4_OPERATING_SUFFIXES,
     active_registry_row,
     name_key,
     registry_domains_for_row,
@@ -96,14 +99,72 @@ def _iter_json_array(path: Path) -> Iterable[dict[str, Any]]:
                 yield value
 
 
-def _row_values(row: dict[str, Any]) -> tuple[str, str, set[str]] | None:
+def _text_value(value: Any) -> str:
+    if isinstance(value, list):
+        return " ".join(str(item).strip() for item in value if str(item).strip())
+    return str(value or "").strip()
+
+
+def _row_values(row: dict[str, Any]) -> tuple[str, str, set[str], str, dict[str, Any]] | None:
     org = digits_only(row.get("organisasjonsnummer") or row.get("organisation_number"))
     name = str(row.get("navn") or row.get("name") or "").strip()
     if len(org) != 9 or not name or not active_registry_row(row):
         return None
     key = name_key(name)
     domains = registry_domains_for_row(row)
-    return org, key, domains
+    return org, key, domains, name, row
+
+
+def _address_record(row: dict[str, Any], *, organisation_number: str, name: str) -> dict[str, str] | None:
+    nested = row.get("forretningsadresse") or row.get("beliggenhetsadresse") or {}
+    if not isinstance(nested, dict):
+        nested = {}
+    street = _text_value(
+        row.get("forretningsadresse.adresse")
+        or row.get("Forretningsadresse.adresse")
+        or nested.get("adresse")
+    )
+    postcode = digits_only(
+        row.get("forretningsadresse.postnummer")
+        or row.get("Forretningsadresse.postnummer")
+        or nested.get("postnummer")
+    )
+    if not street or len(postcode) != 4:
+        return None
+    return {
+        "organisation_number": organisation_number,
+        "name": name,
+        "street": street,
+        "postcode": postcode,
+    }
+
+
+def _compact_address_record(record: dict[str, str]) -> str:
+    """Keep the large address section compact without changing its API."""
+    street = record["street"].replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    return "\t".join((record["organisation_number"], record["postcode"], street))
+
+
+def _name_without_legal_form(name: str) -> list[str]:
+    tokens = fold_tokens(name)
+    while tokens and tokens[-1] in LEGAL_AND_GENERIC:
+        tokens.pop()
+    return tokens
+
+
+def _truncated_prefix(name: str) -> str:
+    tokens = _name_without_legal_form(name)
+    if len(tokens) < 2 or tokens[-1] not in G4_OPERATING_SUFFIXES:
+        return ""
+    return " ".join(tokens[:-1])
+
+
+def _iter_registry_rows(source: Path, underunits: Path | None) -> Iterable[tuple[dict[str, Any], bool]]:
+    for row in iter_bulk(source):
+        yield row.get("raw") if isinstance(row.get("raw"), dict) else row, False
+    if underunits is not None:
+        for row in _iter_json_array(underunits):
+            yield row, True
 
 
 def build_index(
@@ -121,46 +182,66 @@ def build_index(
 
     name_owners: dict[str, set[str]] = defaultdict(set)
     domain_owners: dict[str, set[str]] = defaultdict(set)
+    truncated_prefixes: set[str] = set()
     active_orgs: set[str] = set()
     input_rows = 0
     underunit_rows = 0
     skipped_rows = 0
 
-    for row in iter_bulk(source):
-        input_rows += 1
-        values = _row_values(row.get("raw") if isinstance(row.get("raw"), dict) else row)
+    for row, is_underunit in _iter_registry_rows(source, underunits):
+        if is_underunit:
+            underunit_rows += 1
+        else:
+            input_rows += 1
+        values = _row_values(row)
         if values is None:
             skipped_rows += 1
             continue
-        org, key, domains = values
+        org, key, domains, name, _raw = values
         active_orgs.add(org)
         if key:
             name_owners[key].add(org)
+        prefix = _truncated_prefix(name)
+        if prefix:
+            truncated_prefixes.add(prefix)
         for domain in domains:
             domain_owners[domain].add(org)
 
-    if underunits is not None:
-        for row in _iter_json_array(underunits):
-            underunit_rows += 1
-            values = _row_values(row)
-            if values is None:
-                skipped_rows += 1
-                continue
-            org, key, domains = values
-            active_orgs.add(org)
-            if key:
-                name_owners[key].add(org)
-            for domain in domains:
-                domain_owners[domain].add(org)
+    # Address records are additive exact-key/prefix lookup sections. Keep them
+    # separate from the existing owner maps and retain only tied keys plus
+    # rows matching a candidate truncated prefix.
+    name_key_addresses: dict[str, list[str]] = defaultdict(list)
+    name_prefix_addresses: dict[str, list[str]] = defaultdict(list)
+    duplicate_name_keys = {key for key, owners in name_owners.items() if len(owners) > 1}
+    for row, _is_underunit in _iter_registry_rows(source, underunits):
+        values = _row_values(row)
+        if values is None:
+            continue
+        org, key, _domains, name, _raw = values
+        address = _address_record(row, organisation_number=org, name=name)
+        if address is None:
+            continue
+        if key in duplicate_name_keys:
+            name_key_addresses[key].append(_compact_address_record(address))
+        tokens = _name_without_legal_form(name)
+        for index in range(1, len(tokens) + 1):
+            prefix = " ".join(tokens[:index])
+            if prefix in truncated_prefixes:
+                name_prefix_addresses[prefix].append(_compact_address_record(address))
 
     payload = {
         "schema": 1,
         "name_keys": {key: len(name_owners[key]) for key in sorted(name_owners)},
         "domains": {domain: sorted(domain_owners[domain]) for domain in sorted(domain_owners)},
+        "name_key_addresses": {key: sorted(records, key=lambda item: tuple(item.split("\t", 2))) for key, records in sorted(name_key_addresses.items())},
+        "name_prefix_addresses": {key: sorted(records, key=lambda item: tuple(item.split("\t", 2))) for key, records in sorted(name_prefix_addresses.items())},
         "counts": {
             "active_entity_count": len(active_orgs),
             "name_key_count": len(name_owners),
             "domain_count": len(domain_owners),
+            "name_key_address_count": len(name_key_addresses),
+            "name_prefix_address_count": len(name_prefix_addresses),
+            "address_record_count": sum(len(records) for records in name_key_addresses.values()),
         },
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"

@@ -45,7 +45,9 @@ Useful flags and environment overrides:
 | `--g4-name-variants` | `SIGNALPOST_G4_NAME_VARIANTS=1` | Opt into bounded name variants |
 | `--candidate-fagfolkguiden` | — | Opt into the candidate-only source |
 | — | `SIGNALPOST_REGISTRY_LIVE_FALLBACK=0` | Disable live Brreg fallback |
-| — | `SIGNALPOST_THIRD_PARTY_NEWS=1` | Enable approved third-party dated news (default off; `0` is a no-op) |
+| — | `SIGNALPOST_THIRD_PARTY_NEWS=1` | Enable approved third-party dated news (default on; `0` is the outer kill switch) |
+| — | `SIGNALPOST_NEWS_FEED_BYTES=1` | Enable Google RSS feed-byte nominations/evidence (default on; `0` disables this path) |
+| — | `SIGNALPOST_BING_NEWS=1` | Enable Bing RSS feed-byte nominations/evidence (default on; `0` disables Bing; subordinate to the outer news switch) |
 | — | `SIGNALPOST_PRIMARY_FAMILIES=0` | Disable additive primary social/news/hiring blocks |
 | — | `SIGNALPOST_CAREERS_URL=0` | Disable bounded careers-page URL probes |
 | — | `SIGNALPOST_SOCIAL_V2=0` | Restore legacy social-link normalization and provenance |

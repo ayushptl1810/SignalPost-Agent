@@ -10,10 +10,13 @@ from typing import Any
 from ..core.orgnumber import digits_only, extract_org_numbers
 from ..core.text import fold_tokens
 from .name_index import (
+    registry_name_prefix_addresses,
+    registry_name_prefix_key,
     domain_owner_guard,
     distinctive_name_tokens,
     name_key,
     registry_name_key_count,
+    registry_name_key_addresses,
     unique_name_proof_enabled,
 )
 from .discovery import BLOCKED_DISCOVERY_HOSTS
@@ -86,6 +89,8 @@ HOUSING_COOP_MARKERS = frozenset({"sameie", "sameiet", "borettslag", "boligbygge
 # default and all hard identity/SSRF/robots gates stay in force.
 PRECISION_GUARDS_ENV = "SIGNALPOST_PRECISION_GUARDS"
 FINAL_PUBLISH_GATE_ENV = "SIGNALPOST_FINAL_PUBLISH_GATE"
+G4_ADDRESS_TIEBREAK_ENV = "SIGNALPOST_G4_ADDRESS_TIEBREAK"
+G4_TRUNCATED_NAME_ENV = "SIGNALPOST_G4_TRUNCATED_NAME"
 FOREIGN_CC_TLDS = frozenset({
     "at", "be", "ch", "cz", "de", "dk", "es", "fi", "fr", "gb", "ie", "is", "it", "lu", "nl", "pl", "se", "uk",
 })
@@ -110,6 +115,18 @@ def final_publish_gate_enabled(env: dict[str, str] | None = None) -> bool:
     """Keep the last publication veto enabled unless explicitly rolled back."""
     values = env if env is not None else os.environ
     return str(values.get(FINAL_PUBLISH_GATE_ENV, "1")).strip() != "0"
+
+
+def g4_address_tiebreak_enabled(env: dict[str, str] | None = None) -> bool:
+    """Enable S54's exact-address tie break only when the owner opts in."""
+    values = env if env is not None else os.environ
+    return str(values.get(G4_ADDRESS_TIEBREAK_ENV, "0")).strip() == "1"
+
+
+def g4_truncated_name_enabled(env: dict[str, str] | None = None) -> bool:
+    """Enable address proof for one supported dropped operating suffix."""
+    values = env if env is not None else os.environ
+    return str(values.get(G4_TRUNCATED_NAME_ENV, "0")).strip() == "1"
 
 
 def _first(*values: Any) -> str:
@@ -409,6 +426,118 @@ def _g4_address_match(text: str, street: str, postcode: str) -> bool:
     street_tokens = set(_tokens(street))
     page_tokens = set(_tokens(text))
     return bool(street_tokens and len(street_tokens & page_tokens) >= max(1, min(2, len(street_tokens))))
+
+
+def _address_fold_tokens(value: Any) -> list[str]:
+    """Fold address words and treat Norwegian vegen/veien spellings alike."""
+    folded: list[str] = []
+    for token in _tokens(value):
+        if token == "vegen" or token.endswith("vegen"):
+            token = token[:-5] + "veien"
+        folded.append(token)
+    return folded
+
+
+def _street_fold_tokens(value: Any) -> list[str]:
+    # House numbers are not part of the street-name identity.  Retain tokens
+    # such as ``35a`` only when they are not a leading numeric house token.
+    return [token for token in _address_fold_tokens(value) if not token[:1].isdigit()]
+
+
+def _contains_token_sequence(tokens: list[str], sequence: list[str]) -> bool:
+    if not sequence or len(sequence) > len(tokens):
+        return False
+    width = len(sequence)
+    return any(tokens[index:index + width] == sequence for index in range(len(tokens) - width + 1))
+
+
+def _address_page_evidence(text: str, street: str, postcode: str, place: str = "") -> dict[str, Any]:
+    """Match a registry address as bounded tokens in the fetched page text."""
+    page_tokens = _address_fold_tokens(text)
+    street_tokens = _street_fold_tokens(street)
+    postcode_digits = re.sub(r"\D", "", str(postcode or ""))
+    postcode_positions = [index for index, token in enumerate(page_tokens) if token == postcode_digits and len(postcode_digits) == 4]
+    street_positions = [
+        index for index in range(max(0, len(page_tokens) - len(street_tokens) + 1))
+        if street_tokens and page_tokens[index:index + len(street_tokens)] == street_tokens
+    ]
+    place_tokens = _address_fold_tokens(place)
+    place_positions = [index for index, token in enumerate(page_tokens) if token in place_tokens]
+    near_address = bool(
+        postcode_positions
+        and (
+            any(abs(postcode - street) <= 10 for postcode in postcode_positions for street in street_positions)
+            or any(abs(postcode - place) <= 6 for postcode in postcode_positions for place in place_positions)
+        )
+    )
+    return {
+        "matched": bool(postcode_positions and street_positions and near_address),
+        "postcode_match": bool(postcode_positions),
+        "street_match": bool(street_positions),
+        "matched_postcode": postcode_digits if postcode_positions else "",
+        "matched_street": str(street or "") if street_positions else "",
+    }
+
+
+def _same_registry_address(left: dict[str, Any], street: str, postcode: str) -> bool:
+    left_postcode = re.sub(r"\D", "", str(left.get("postcode") or ""))
+    return bool(
+        left_postcode
+        and left_postcode == re.sub(r"\D", "", str(postcode or ""))
+        and _street_fold_tokens(left.get("street")) == _street_fold_tokens(street)
+    )
+
+
+def _g4_address_tiebreak(
+    profile: dict[str, Any],
+    text: str,
+    *,
+    name_tokens: set[str],
+    peers: list[dict[str, Any]],
+    enabled: bool,
+    reason: str,
+    safe: bool,
+) -> dict[str, Any]:
+    """Evaluate one S54 address proof without changing the established gates."""
+    raw = _registry_raw(profile)
+    street, postcode, place, _municipality = _registry_address(profile, raw)
+    page_tokens = set(_address_fold_tokens(text))
+    name_match = bool(name_tokens and name_tokens <= page_tokens)
+    address = _address_page_evidence(text, street, postcode, place)
+    own_org = digits_only(profile.get("organisation_number"))
+    same_address_entities = sorted({
+        digits_only(record.get("organisation_number"))
+        for record in peers
+        if isinstance(record, dict)
+        and digits_only(record.get("organisation_number"))
+        and digits_only(record.get("organisation_number")) != own_org
+        and _same_registry_address(record, street, postcode)
+    })
+    peer_postcodes = {
+        digits_only(record.get("organisation_number")): re.sub(r"\D", "", str(record.get("postcode") or ""))
+        for record in peers
+        if isinstance(record, dict)
+        and digits_only(record.get("organisation_number"))
+        and digits_only(record.get("organisation_number")) != own_org
+        and len(re.sub(r"\D", "", str(record.get("postcode") or ""))) == 4
+    }
+    page_postcodes = set(re.findall(r"(?<!\d)\d{4}(?!\d)", text))
+    chain_entities = sorted(org for org, peer_postcode in peer_postcodes.items() if peer_postcode in page_postcodes)
+    chain_veto = len(chain_entities) >= 2
+    return {
+        "enabled": enabled,
+        "eligible": bool(enabled and safe and name_match and address["matched"] and not same_address_entities and not chain_veto),
+        "safe": safe,
+        "reason": reason,
+        "name_match": name_match,
+        "address_match": bool(address["matched"]),
+        "matched_postcode": address["matched_postcode"],
+        "matched_street": address["matched_street"],
+        "same_address_entity": bool(same_address_entities),
+        "same_address_entities": same_address_entities,
+        "chain_veto": chain_veto,
+        "chain_entities": chain_entities,
+    }
 
 
 def _g4_evidence_span(text: str, *, name_match: bool, address_match: bool, registry_tie: bool, registry_exact_identity: bool = False) -> str:
@@ -955,8 +1084,15 @@ def final_website_publish_gate(
     corroboration["unique_name_domain"] = unique_name_proof
     has_registry_corroboration = any(corroboration.values())
     foreign_entity_form = bool(FOREIGN_ENTITY_FORM_RE.search(text))
+    g4_address_tiebreak = bool(
+        g4.get("rule") in {"g4_address_tiebreak", "g4_truncated_name_address"}
+        and (
+            g4_signals.get("address_tiebreak", {}).get("eligible")
+            or g4_signals.get("truncated_name_tiebreak", {}).get("eligible")
+        )
+    )
     reasons: list[str] = []
-    if identity.get("status") == "related_or_uncertain" and not own_org_number_on_page:
+    if identity.get("status") == "related_or_uncertain" and not own_org_number_on_page and not g4_address_tiebreak:
         reasons.append("related_or_uncertain_without_org_number")
     if first_party.get("publishable") is False and not own_org_number_on_page and not has_registry_corroboration:
         reasons.append("first_party_without_registry_corroboration")
@@ -972,6 +1108,7 @@ def final_website_publish_gate(
         "org_number_on_page": own_org_number_on_page,
         "page_organisation_numbers": sorted(page_numbers),
         "foreign_entity_form": foreign_entity_form,
+        "g4_address_tiebreak": g4_address_tiebreak,
         "unique_legal_name_domain": unique_name_proof,
         "corroboration": corroboration,
         "has_registry_corroboration": has_registry_corroboration,
@@ -1095,6 +1232,91 @@ def assess_g4_ownership(
                 if reason not in {"no_org_number_or_independent_registry_corroboration", "first_party_insufficient_without_registry_proof"}
             ],
         }
+    # S54 address proof is deliberately narrower than a general G4 fallback:
+    # all existing hard vetoes still apply, while the registry address supplies
+    # the missing identity corroboration for an otherwise name-key tie.
+    address_safe = bool(
+        not signals.get("blocked_host")
+        and not signals.get("directory_marker")
+        and not signals.get("listing_path_marker")
+        and not signals.get("contradicted")
+        and not signals.get("group_related_only")
+        and not precision.get("group_or_brand")
+        and not precision.get("foreign_presenting")
+        and not precision.get("foreign_veto")
+        and not related.get("related_only")
+        and not signals.get("third_party_marker")
+        and not signals.get("three_or_more_org_numbers")
+        and not signals.get("parking_marker")
+        and not signals.get("sports_name_only")
+        and not registry_domain_owner_guard.get("blocked")
+        and (own_org_evidence or not signals.get("delegated_contact"))
+    )
+    address_tiebreak_applicable = bool(
+        str(candidate_source or "").startswith("name_")
+        and final_domain.endswith(".no")
+        and unique_name_proof.get("reason") == "name_key_not_unique"
+    )
+    if address_tiebreak_applicable:
+        address_tiebreak = _g4_address_tiebreak(
+            profile,
+            text,
+            name_tokens=name_tokens,
+            peers=registry_name_key_addresses(profile.get("name")),
+            enabled=g4_address_tiebreak_enabled(),
+            reason="name_key_not_unique",
+            safe=address_safe,
+        )
+    else:
+        address_tiebreak = {
+            "enabled": g4_address_tiebreak_enabled(),
+            "eligible": False,
+            "safe": address_safe,
+            "reason": "not_name_key_not_unique",
+            "name_match": False,
+            "address_match": False,
+            "matched_postcode": "",
+            "matched_street": "",
+            "same_address_entity": False,
+            "same_address_entities": [],
+            "chain_veto": False,
+            "chain_entities": [],
+        }
+    truncated_prefix = registry_name_prefix_key(profile.get("name"))
+    truncated_domain_match = bool(
+        truncated_prefix
+        and final_domain.endswith(".no")
+        and final_domain[: -len(".no")].replace("-", "") == "".join(_tokens(truncated_prefix))
+    )
+    if truncated_domain_match:
+        truncated_tiebreak = _g4_address_tiebreak(
+            profile,
+            text,
+            name_tokens=set(_tokens(truncated_prefix)),
+            peers=registry_name_prefix_addresses(truncated_prefix),
+            enabled=g4_truncated_name_enabled(),
+            reason="truncated_name_domain",
+            safe=address_safe,
+        )
+    else:
+        truncated_tiebreak = {
+            "enabled": g4_truncated_name_enabled(),
+            "eligible": False,
+            "safe": address_safe,
+            "reason": "not_truncated_name_domain",
+            "name_match": False,
+            "address_match": False,
+            "matched_postcode": "",
+            "matched_street": "",
+            "same_address_entity": False,
+            "same_address_entities": [],
+            "chain_veto": False,
+            "chain_entities": [],
+        }
+    address_guard_blocks_existing = bool(
+        (address_tiebreak.get("enabled") and address_tiebreak_applicable and (address_tiebreak.get("same_address_entity") or address_tiebreak.get("chain_veto")))
+        or (truncated_tiebreak.get("enabled") and truncated_domain_match and (truncated_tiebreak.get("same_address_entity") or truncated_tiebreak.get("chain_veto")))
+    )
     # Search results are only nominations, but a live .no homepage can use the
     # same conservative name+postcode rule as the audited name-derived route.
     # Keep every existing identity, directory, related-entity, delegated-contact,
@@ -1116,7 +1338,11 @@ def assess_g4_ownership(
         rule = None
     elif base.get("publishable"):
         rule = "g3"
-    elif safe and name_match and address_match and not branch_site and (own_org_evidence or not signals.get("sports_name_only")):
+    elif address_tiebreak.get("eligible"):
+        rule = "g4_address_tiebreak"
+    elif truncated_tiebreak.get("eligible"):
+        rule = "g4_truncated_name_address"
+    elif safe and name_match and address_match and not branch_site and not address_guard_blocks_existing and (own_org_evidence or not signals.get("sports_name_only")):
         rule = "g4_name_address"
     elif safe and registry_tie:
         rule = "g4_registry_tie"
@@ -1160,7 +1386,7 @@ def assess_g4_ownership(
         "gate": "g4",
         "rule": rule,
         "evidence_span": _g4_evidence_span(g4_text, name_match=name_match, address_match=address_match, registry_tie=registry_tie, registry_exact_identity=registry_exact_identity or exact_org_number),
-        "g4_signals": {"legal_name_all_tokens": name_match, "registered_street_and_postcode": address_match, "registered_postcode": postcode_match, "registry_candidate_tie": registry_tie, "registry_exact_identity": registry_exact_identity, "exact_org_number": exact_org_number, "registry_declared": registry_declared, "registry_declared_floor": registry_declared_floor, "related_only": bool(related.get("related_only")), "registered_person_match": _registered_person_match(profile, g4_text), "name_postcode_domain_match": name_postcode_domain_match, "name_postcode_guard": name_postcode_guard, "unique_legal_name_domain": bool(unique_name_proof.get("eligible")), "unique_name_proof": unique_name_proof, "registry_domain_owner_guard": registry_domain_owner_guard},
+        "g4_signals": {"legal_name_all_tokens": name_match, "registered_street_and_postcode": address_match, "registered_postcode": postcode_match, "registry_candidate_tie": registry_tie, "registry_exact_identity": registry_exact_identity, "exact_org_number": exact_org_number, "registry_declared": registry_declared, "registry_declared_floor": registry_declared_floor, "related_only": bool(related.get("related_only")), "registered_person_match": _registered_person_match(profile, g4_text), "name_postcode_domain_match": name_postcode_domain_match, "name_postcode_guard": name_postcode_guard, "unique_legal_name_domain": bool(unique_name_proof.get("eligible")), "unique_name_proof": unique_name_proof, "registry_domain_owner_guard": registry_domain_owner_guard, "address_tiebreak": address_tiebreak, "truncated_name_tiebreak": truncated_tiebreak},
         "would_publish_name_postcode": would_publish_name_postcode,
         "would_publish_search_fill_name_postcode": would_publish_search_fill_name_postcode,
         "would_publish_registry_floor": bool(registry_declared_floor.get("publishable")),

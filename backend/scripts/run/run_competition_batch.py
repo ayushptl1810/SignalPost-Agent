@@ -123,6 +123,91 @@ def _overture_seed_report_counts(profiles: list[dict[str, Any]], *, enabled: boo
     return counts
 
 
+def _aggregate_third_party_news_report(
+    metrics_by_org: Mapping[str, dict[str, Any]],
+    *,
+    enabled: bool | None = None,
+) -> dict[str, Any]:
+    """Aggregate deterministic per-company news metrics for the run report."""
+    if enabled is None:
+        enabled = third_party_news_enabled()
+    report: dict[str, Any] = {
+        "enabled": bool(enabled),
+        "companies": 0,
+        "items": 0,
+        "requests": 0,
+        "bytes": 0,
+        "candidates": 0,
+        "verified": 0,
+        "published": 0,
+        "source_yield": {},
+        "rejection_reasons": {},
+        "companies_skipped_or_incomplete": [],
+        "companies_skipped_or_incomplete_count": 0,
+        "circuit_breaker": {},
+    }
+    rejection_totals: Counter[str] = Counter()
+    source_totals: dict[str, Counter[str]] = {}
+    breaker_totals: dict[str, dict[str, Any]] = {}
+    skipped_companies: list[dict[str, str]] = []
+    for org, news_metrics in sorted(metrics_by_org.items(), key=lambda item: str(item[0])):
+        published = int(news_metrics.get("published") or 0)
+        report["companies"] += int(published > 0)
+        for key in ("requests", "bytes", "candidates", "verified", "published"):
+            report[key] += int(news_metrics.get(key) or 0)
+        reasons = sorted({str(reason) for reason in news_metrics.get("skipped_reasons") or [] if str(reason)})
+        if reasons:
+            skipped_companies.append({"organisation_number": str(org), "reason": ";".join(reasons)})
+        for reason, count in (news_metrics.get("rejection_reasons") or {}).items():
+            rejection_totals[str(reason)] += int(count or 0)
+        for source, counts in (news_metrics.get("source_yield") or {}).items():
+            aggregate = source_totals.setdefault(str(source), Counter())
+            for key in ("candidates", "verified", "published"):
+                aggregate[key] += int((counts or {}).get(key) or 0)
+        for source, state in (news_metrics.get("circuit_breaker") or {}).items():
+            source_key = str(source)
+            aggregate = breaker_totals.setdefault(
+                source_key,
+                {
+                    "open": False,
+                    "opened_at_company": None,
+                    "errors_by_kind": Counter(),
+                    "requests": 0,
+                    "skipped_deadline": 0,
+                    "skipped_circuit_open": 0,
+                },
+            )
+            aggregate["open"] = bool(aggregate["open"] or state.get("open"))
+            opened_at = state.get("circuit_opened_at_company") or state.get("opened_at_company")
+            if opened_at and aggregate["opened_at_company"] is None:
+                aggregate["opened_at_company"] = str(opened_at)
+            deltas = (news_metrics.get("source_diagnostics") or {}).get(source_key)
+            counts = deltas if isinstance(deltas, dict) else state
+            aggregate["requests"] += int(counts.get("requests") or 0)
+            aggregate["skipped_deadline"] += int(counts.get("skipped_deadline") or 0)
+            aggregate["skipped_circuit_open"] += int(counts.get("skipped_circuit_open") or 0)
+            for reason, count in (counts.get("errors_by_kind") or {}).items():
+                aggregate["errors_by_kind"][str(reason)] += int(count or 0)
+    skipped_companies.sort(key=lambda item: (item["organisation_number"], item["reason"]))
+    report["companies_skipped_or_incomplete"] = skipped_companies
+    report["companies_skipped_or_incomplete_count"] = len(skipped_companies)
+    report["items"] = report["published"]
+    report["source_yield"] = {source: dict(counts) for source, counts in sorted(source_totals.items())}
+    report["rejection_reasons"] = dict(sorted(rejection_totals.items()))
+    report["circuit_breaker"] = {
+        source: {
+            "open": bool(state["open"]),
+            "opened_at_company": state["opened_at_company"],
+            "errors_by_kind": dict(sorted(state["errors_by_kind"].items())),
+            "requests": int(state["requests"]),
+            "skipped_deadline": int(state["skipped_deadline"]),
+            "skipped_circuit_open": int(state["skipped_circuit_open"]),
+        }
+        for source, state in sorted(breaker_totals.items())
+    }
+    return report
+
+
 def _load_candidate_seed_sources(
     *,
     discovery_enabled: bool,
@@ -2287,7 +2372,17 @@ def main() -> None:
                 fact_metrics["third_party_news"] = news_metrics
             else:
                 reason = "company budget exhausted before third-party news" if remaining_after_site < 0.25 else "global budget reserved for terminalization"
-                news_metrics = {"enabled": third_party_news_enabled(), "requests": 0, "bytes": 0, "candidates": 0, "verified": 0, "published": 0, "note": reason}
+                skip_reason = "company_budget_exhausted_before_news" if remaining_after_site < 0.25 else "global_budget_reserved_for_terminalization"
+                news_metrics = {
+                    "enabled": third_party_news_enabled(),
+                    "requests": 0,
+                    "bytes": 0,
+                    "candidates": 0,
+                    "verified": 0,
+                    "published": 0,
+                    "note": reason,
+                    "skipped_reasons": [skip_reason],
+                }
                 attach_third_party_news(enriched, [], news_metrics)
                 fact_metrics["third_party_news"] = news_metrics
             org = str(enriched.get("organisation_number") or "")
@@ -2997,37 +3092,10 @@ def main() -> None:
             "stale": bool(nav_metadata.get("stale")) if nav_metadata else False,
         },
     }
-    third_party_news_report: dict[str, Any] = {
-        "enabled": third_party_news_enabled(),
-        "companies": 0,
-        "items": 0,
-        "requests": 0,
-        "bytes": 0,
-        "candidates": 0,
-        "verified": 0,
-        "published": 0,
-        "source_yield": {},
-        "rejection_reasons": {},
-        "companies_skipped_or_incomplete": 0,
-    }
-    rejection_totals: Counter[str] = Counter()
-    source_totals: dict[str, Counter[str]] = {}
-    for news_metrics in third_party_news_metrics_by_org.values():
-        published = int(news_metrics.get("published") or 0)
-        third_party_news_report["companies"] += int(published > 0)
-        for key in ("requests", "bytes", "candidates", "verified", "published"):
-            third_party_news_report[key] += int(news_metrics.get(key) or 0)
-        if news_metrics.get("note") and "budget" in str(news_metrics.get("note")).casefold():
-            third_party_news_report["companies_skipped_or_incomplete"] += 1
-        for reason, count in (news_metrics.get("rejection_reasons") or {}).items():
-            rejection_totals[str(reason)] += int(count or 0)
-        for source, counts in (news_metrics.get("source_yield") or {}).items():
-            aggregate = source_totals.setdefault(str(source), Counter())
-            for key in ("candidates", "verified", "published"):
-                aggregate[key] += int((counts or {}).get(key) or 0)
-    third_party_news_report["items"] = third_party_news_report["published"]
-    third_party_news_report["source_yield"] = {source: dict(counts) for source, counts in sorted(source_totals.items())}
-    third_party_news_report["rejection_reasons"] = dict(sorted(rejection_totals.items()))
+    third_party_news_report = _aggregate_third_party_news_report(
+        third_party_news_metrics_by_org,
+        enabled=third_party_news_enabled(),
+    )
     operations["third_party_news"] = third_party_news_report
     operations["company_site_egress_breaker"] = site_egress_breaker.report()
     empty_available_guard_report = {

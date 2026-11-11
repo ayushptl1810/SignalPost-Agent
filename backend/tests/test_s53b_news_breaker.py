@@ -70,6 +70,7 @@ def test_s53b_news_feed_failures_open_after_two_company_calls(
         {
             "SIGNALPOST_THIRD_PARTY_NEWS": "1",
             "SIGNALPOST_NEWS_FEED_BYTES": "1",
+            "SIGNALPOST_BING_NEWS": "0",
             "SIGNALPOST_NEWS_BREAKER_ENHANCEMENTS": "1",
         },
         clear=False,
@@ -106,7 +107,7 @@ def test_s53b_news_rejection_reasons_from_search_are_aggregated() -> None:
             "rejection_reasons": {"feed_identity_gate": 2, "feed_date_gate": 1},
         }
 
-    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"}, clear=False), patch.object(
+    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_BING_NEWS": "0"}, clear=False), patch.object(
         third_party_news,
         "_query_terms",
         return_value=[("registered_name_core", '"signal example"')],

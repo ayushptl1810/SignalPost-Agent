@@ -604,7 +604,7 @@ def test_s53f_single_token_at_segment_start_is_not_enough() -> None:
     ) is False
 
 
-def test_s53f_single_token_mid_sentence_publishes() -> None:
+def test_s53f_single_token_mid_sentence_locative_is_withheld() -> None:
     profile = _profile("CEMENTEN AS", municipality="Stavanger", employees=8)
 
     assert third_party_news._feed_identity_allowed(
@@ -612,7 +612,7 @@ def test_s53f_single_token_mid_sentence_publishes() -> None:
         "Sneik seg inn på Cementen",
         "",
         "Stavanger Aftenblad",
-    ) is True
+    ) is False
 
 
 def test_s53f_single_token_in_description_publishes() -> None:

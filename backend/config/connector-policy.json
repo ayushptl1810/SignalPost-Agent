@@ -65,7 +65,7 @@
       "attribution_required": true,
       "approved_by": "owner (decision recorded for S39)",
       "approved_on": "2026-10-17",
-      "notes": "Owner-approved for dated_news only on 2026-10-17 despite Google News robots.txt disallowing /. The bounded RSS request is nomination-only; Google wrapper links are resolved through the safe fetcher, then the publisher page is live-fetched with robots enforced and identity-checked before publication. No RSS title, snippet or feed body is published as evidence. S39 yielded zero verified/published items for 361 bounded requests, so default is off; set SIGNALPOST_THIRD_PARTY_NEWS=1 to enable (0 is a complete no-op)."
+      "notes": "Owner-approved for dated_news only on 2026-10-17 despite Google News robots.txt disallowing /. The bounded RSS request is nomination-only; Google wrapper links are resolved through the safe fetcher, then the publisher page is live-fetched with robots enforced and identity-checked before publication. No RSS title, snippet or feed body is published as evidence. The outer SIGNALPOST_THIRD_PARTY_NEWS and feed-byte path now default on after the S53h 999 precision audit; explicit 0 remains a complete no-op for the outer gate."
     },
     {
       "connector_id": "bing_news_rss",
@@ -78,7 +78,7 @@
       "attribution_required": true,
       "approved_by": "owner (decision recorded for S53)",
       "approved_on": "2026-11-07",
-      "notes": "Owner-approved for dated_news only. Bing RSS bytes nominate and evidence a direct publisher URL decoded from the apiclick link; the publisher page is never fetched by this path. The N1 exact-company gate, org-number veto, outlet and date gates remain mandatory. Default is off; set SIGNALPOST_BING_NEWS=1 behind SIGNALPOST_THIRD_PARTY_NEWS=1."
+      "notes": "Owner-approved for dated_news only. Bing RSS bytes nominate and evidence a direct publisher URL decoded from the apiclick link; the publisher page is never fetched by this path. The N1 exact-company gate, org-number veto, outlet and date gates remain mandatory. Default is on after the S53h 999 precision audit; SIGNALPOST_BING_NEWS=0 disables Bing and SIGNALPOST_THIRD_PARTY_NEWS=0 disables the outer news path."
     },
     {
       "connector_id": "gdelt_news",
@@ -91,7 +91,7 @@
       "attribution_required": true,
       "approved_by": "owner (decision recorded for S39)",
       "approved_on": "2026-10-17",
-      "notes": "Owner-approved for dated_news only. GDELT results nominate publisher URLs; SignalPost live-fetches and identity-checks the publisher article before publication. No GDELT result metadata is published as evidence. S39 yielded zero verified/published items for 361 bounded requests, so default is off; set SIGNALPOST_THIRD_PARTY_NEWS=1 to enable (0 is a complete no-op)."
+      "notes": "Owner-approved for dated_news only. GDELT results nominate publisher URLs; SignalPost live-fetches and identity-checks the publisher article before publication. No GDELT result metadata is published as evidence. The outer SIGNALPOST_THIRD_PARTY_NEWS gate now defaults on after the S53h 999 precision audit; explicit 0 remains a complete no-op."
     }
   ]
 }

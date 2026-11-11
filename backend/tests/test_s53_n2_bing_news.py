@@ -119,17 +119,24 @@ def test_s53_n2_applies_n1_gate_to_bing_items() -> None:
     assert report["rejection_reasons"]["feed_identity_gate"] == 1
 
 
-def test_s53_n2_switch_is_default_off_and_isolated() -> None:
-    assert third_party_news.bing_news_enabled({}) is False
-    old = os.environ.pop("SIGNALPOST_BING_NEWS", None)
-    try:
-        with patch.object(third_party_news, "_search_bing") as bing, patch.object(third_party_news, "_search_google", return_value=([], {"source": "google_news_rss", "metrics": {}})), patch.object(third_party_news, "_search_gdelt", return_value=([], {"source": "gdelt_news", "metrics": {}})):
-            with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"}, clear=False):
-                third_party_news.collect_third_party_news(_profile())
-        bing.assert_not_called()
-    finally:
-        if old is not None:
-            os.environ["SIGNALPOST_BING_NEWS"] = old
+def test_s53_n2_switch_is_default_on_and_explicit_zero_is_isolated() -> None:
+    assert third_party_news.bing_news_enabled({}) is True
+    assert third_party_news.bing_news_enabled({"SIGNALPOST_BING_NEWS": "0"}) is False
+    with patch.dict(
+        os.environ,
+        {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_BING_NEWS": "0"},
+        clear=True,
+    ), patch.object(third_party_news, "_search_bing") as bing, patch.object(
+        third_party_news,
+        "_search_google",
+        return_value=([], {"source": "google_news_rss", "metrics": {}}),
+    ), patch.object(
+        third_party_news,
+        "_search_gdelt",
+        return_value=([], {"source": "gdelt_news", "metrics": {}}),
+    ):
+        third_party_news.collect_third_party_news(_profile())
+    bing.assert_not_called()
 
 
 def test_s53_n2_deduplicates_google_bing_and_own_site_by_title() -> None:
@@ -198,7 +205,7 @@ def test_s53f_duplicate_title_keeps_the_earliest_date() -> None:
     def google(*_args, **_kwargs):
         return _same_title_candidates(), {"source": "google_news_rss", "metrics": {}}
 
-    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"}, clear=False), patch.object(
+    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_BING_NEWS": "0"}, clear=False), patch.object(
         third_party_news,
         "_search_gdelt",
         return_value=([], {"source": "gdelt_news", "metrics": {}}),
@@ -249,7 +256,7 @@ def test_s53f_hansen_mekaniske_duplicate_pair_is_one_item() -> None:
     def google(*_args, **_kwargs):
         return candidates, {"source": "google_news_rss", "metrics": {}}
 
-    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"}, clear=False), patch.object(
+    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_BING_NEWS": "0"}, clear=False), patch.object(
         third_party_news,
         "_search_gdelt",
         return_value=([], {"source": "gdelt_news", "metrics": {}}),
@@ -296,7 +303,7 @@ def test_s53f_title_dedup_has_a_rollback_switch(monkeypatch) -> None:
     def google(*_args, **_kwargs):
         return _same_title_candidates(), {"source": "google_news_rss", "metrics": {}}
 
-    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1"}, clear=False), patch.object(
+    with patch.dict(os.environ, {"SIGNALPOST_THIRD_PARTY_NEWS": "1", "SIGNALPOST_BING_NEWS": "0"}, clear=False), patch.object(
         third_party_news,
         "_search_gdelt",
         return_value=([], {"source": "gdelt_news", "metrics": {}}),

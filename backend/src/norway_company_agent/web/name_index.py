@@ -37,6 +37,10 @@ WEBMAIL_DOMAINS = frozenset({
 _INDEX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 _NAME_COUNT_CACHE: dict[tuple[str, int, int, str], int] = {}
 
+G4_OPERATING_SUFFIXES = frozenset({
+    "drift", "driftselskap", "service", "norge", "norway",
+    "trampolinepark", "restaurant", "barnehage",
+})
 
 def _json_value_end(data: bytes, start: int) -> int:
     """Find one JSON value's end without decoding the complete document."""
@@ -126,6 +130,15 @@ def _lazy_payload(data: bytes) -> dict[str, Any]:
         value_start = marker_start + len(marker)
         value_end = _json_value_end(data, value_start)
         sections[key] = (value_start, value_end)
+    optional_sections: dict[str, tuple[int, int]] = {}
+    for key in ("name_key_addresses", "name_prefix_addresses"):
+        marker = f'"{key}":'.encode("ascii")
+        marker_start = data.find(marker)
+        if marker_start < 0:
+            continue
+        value_start = marker_start + len(marker)
+        value_end = _json_value_end(data, value_start)
+        optional_sections[key] = (value_start, value_end)
     counts: dict[str, Any] = {}
     counts_marker = b'"counts":'
     counts_start = data.find(counts_marker)
@@ -144,7 +157,10 @@ def _lazy_payload(data: bytes) -> dict[str, Any]:
     # candidate by the reverse-owner guard. Materialize only this section; the
     # million-key name map remains exact-key/lazy.
     domain_map._all()
-    return {"name_keys": name_map, "domains": domain_map, "counts": counts}
+    payload: dict[str, Any] = {"name_keys": name_map, "domains": domain_map, "counts": counts}
+    for key, section in optional_sections.items():
+        payload[key] = _LazyJsonMap(data, *section, values_are_lists=True)
+    return payload
 
 
 def unique_name_proof_enabled(env: dict[str, str] | None = None) -> bool:
@@ -204,6 +220,8 @@ def load_registry_name_index() -> dict[str, Any]:
                     if isinstance(owners, list)
                 },
                 "counts": payload.get("counts") if isinstance(payload.get("counts"), dict) else {},
+                "name_key_addresses": payload.get("name_key_addresses") if isinstance(payload.get("name_key_addresses"), dict) else {},
+                "name_prefix_addresses": payload.get("name_prefix_addresses") if isinstance(payload.get("name_prefix_addresses"), dict) else {},
             }
         else:
             normalized = _lazy_payload(raw)
@@ -265,6 +283,58 @@ def registry_name_key_count(name: Any) -> int:
         value = 0
     _NAME_COUNT_CACHE[cache_key] = value
     return value
+
+
+def registry_name_key_addresses(name: Any) -> list[dict[str, Any]]:
+    """Return address records for active entities sharing the exact name key."""
+    if not unique_name_proof_enabled():
+        return []
+    records = (load_registry_name_index().get("name_key_addresses") or {}).get(name_key(name), [])
+    return _decode_address_records(records)
+
+
+def registry_name_prefix_key(name: Any) -> str:
+    """Return the ordered folded key before one supported operating suffix."""
+    tokens = fold_tokens(name)
+    while tokens and tokens[-1] in LEGAL_AND_GENERIC:
+        tokens.pop()
+    if not tokens or tokens[-1] not in G4_OPERATING_SUFFIXES:
+        return ""
+    return " ".join(tokens[:-1])
+
+
+def registry_name_prefix_addresses(prefix: Any) -> list[dict[str, Any]]:
+    """Return active address records whose registered name starts with prefix."""
+    if not unique_name_proof_enabled():
+        return []
+    key = " ".join(fold_tokens(prefix))
+    records = (load_registry_name_index().get("name_prefix_addresses") or {}).get(key, [])
+    return _decode_address_records(records)
+
+
+def _decode_address_records(records: Any) -> list[dict[str, Any]]:
+    if not isinstance(records, list):
+        return []
+    decoded: list[dict[str, Any]] = []
+    for record in records:
+        if isinstance(record, dict):
+            decoded.append(record)
+            continue
+        if isinstance(record, (list, tuple)) and len(record) == 3:
+            organisation_number, postcode, street = record
+        elif isinstance(record, str):
+            parts = record.split("\t", 2)
+            if len(parts) != 3:
+                continue
+            organisation_number, postcode, street = parts
+        else:
+            continue
+        decoded.append({
+            "organisation_number": str(organisation_number),
+            "postcode": str(postcode),
+            "street": str(street),
+        })
+    return decoded
 
 
 def active_registry_row(row: dict[str, Any]) -> bool:
