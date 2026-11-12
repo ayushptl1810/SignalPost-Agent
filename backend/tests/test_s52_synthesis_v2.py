@@ -220,3 +220,54 @@ def test_s52c_synthesis_wording_switch_restores_legacy_cosmetics() -> None:
     assert "\ufffd" in envelope["synthesis"]["what_it_does"][0]["statement"]
     assert "NACE 00.000" in envelope["synthesis"]["what_it_does"][0]["statement"]
     assert "unchanged at 0%" in envelope["synthesis"]["size_and_trend"][0]["statement"]
+
+
+def _footprint(envelope: dict) -> str:
+    return next(s["statement"] for s in envelope["synthesis"]["sentences"] if s["statement"].startswith("Footprint:"))
+
+
+def test_s61_checked_news_without_items_is_not_found_in_synthesis_and_claims_agree() -> None:
+    profile = _profile(filings=[{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 100}])
+    profile["evidence"]["public_activity"] = evidence(
+        "public_activity", "not_available", "company_owned", "https://kitech.no/", value=None,
+        retrieved_at="2026-11-06T10:00:00Z", content_sha256="p".encode().hex().ljust(64, "0"),
+    )
+    envelope = _envelope(profile)
+    assert "news not checked" not in _footprint(envelope)
+    assert "news checked, none found" in _footprint(envelope)
+    with patch.dict(os.environ, {"SIGNALPOST_SYNTHESIS_ENGLISH": "0"}, clear=False):
+        assert "news not found (not_available)" in _footprint(_envelope(profile))
+    with patch.dict(os.environ, {"SIGNALPOST_SYNTHESIS_NEWS_STATE": "0"}, clear=False):
+        assert "news not checked" in _footprint(_envelope(profile))
+
+
+def test_s61_english_overview_and_official_industry_title() -> None:
+    profile = _profile(filings=[{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 100}])
+    profile.update({"legal_form": "AS", "municipality": "NORD-AURDAL", "employees": 6, "industry_code": "68.200"})
+    profile["raw"]["stiftelsesdato"] = "2001-10-18"
+    synthesis = _envelope(profile)["synthesis"]
+    overview = synthesis["overview"][0]["statement"]
+    assert overview == (
+        "Kitech AS is a limited company (AS) registered in Nord-Aurdal, working in rental and operating of own or leased real estate (NACE 68.200); "
+        "founded 2001-10-18, 6 registered employees."
+    )
+    assert synthesis["sentences"][0]["statement"] == overview
+    assert synthesis["overview"][0]["evidence_ids"]
+    assert synthesis["what_it_does"][0]["statement"] == 'What it does, in its own words (website): "Kitech builds industrial software".'
+    assert "This summary uses retained" not in synthesis["text"]
+
+
+def test_s61_english_switch_restores_previous_wording() -> None:
+    profile = _profile(filings=[{"period": {"tilDato": "2024-12-31"}, "currency": "NOK", "account_type": "SELSKAP", "revenue": 100}])
+    with patch.dict(os.environ, {"SIGNALPOST_SYNTHESIS_ENGLISH": "0"}, clear=False):
+        synthesis = _envelope(profile)["synthesis"]
+    assert "overview" not in synthesis
+    assert "This summary uses retained" in synthesis["text"]
+
+
+def test_s61_quote_body_keeps_one_level_of_quotes() -> None:
+    from norway_company_agent.registry.contract import _quote_body
+
+    assert _quote_body('Å drive eiendommen "Skjeggelia"') == "Å drive eiendommen 'Skjeggelia'"
+    assert _quote_body('"Fornøyde kunder og fullt utleide bygg."') == "Fornøyde kunder og fullt utleide bygg"
+    assert _quote_body("Kitech builds software.") == "Kitech builds software"

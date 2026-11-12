@@ -25,7 +25,7 @@ from typing import Any, Callable
 from bs4 import BeautifulSoup
 
 from ..core.evidence import evidence, utc_now
-from ..core.evidence_archive import quote_for
+from ..core.evidence_archive import archive_bytes, quote_for
 from ..core.orgnumber import extract_org_numbers
 from ..site_facts import parse_activity_html, parse_datetime
 from ..web import website as safe_web
@@ -1011,7 +1011,18 @@ def _fetch_bytes(
         if challenge:
             metrics.update({"blocked": True, "error": f"bot_challenge:{challenge}", "final_url": final_url})
             return None, metrics
-        return {"url": final_url, "raw": raw, "text": text, "status": status, "content_type": content_type, "content_sha256": hashlib.sha256(raw).hexdigest()}, metrics
+        archived = archive_bytes(raw)
+        document = {
+            "url": final_url,
+            "raw": raw,
+            "text": text,
+            "status": status,
+            "content_type": content_type,
+            "content_sha256": archived.get("content_sha256") or hashlib.sha256(raw).hexdigest(),
+        }
+        if archived.get("archive_path"):
+            document["archive_path"] = archived["archive_path"]
+        return document, metrics
     except Exception as exc:  # noqa: BLE001 - a connector failure is an abstention
         metrics["latencies_ms"] = [int((time.monotonic() - started) * 1000)]
         if getattr(exc, "code", None) is not None:
@@ -1205,6 +1216,7 @@ def _search_google_feed_bytes(
                 "extraction_method": "google_news_rss_feed_bytes",
                 "retrieved_at": retrieved_at,
                 "discovered_via": url,
+                **({"archive_path": document.get("archive_path")} if document.get("archive_path") else {}),
                 }
             )
     candidates, sibling_count = _filter_poisoned_feed_siblings(profile, candidates, poisoned_items)
@@ -1370,6 +1382,7 @@ def _search_bing_feed_bytes(
                 "extraction_method": "bing_news_rss_feed_bytes",
                 "retrieved_at": retrieved_at,
                 "discovered_via": url,
+                **({"archive_path": document.get("archive_path")} if document.get("archive_path") else {}),
                 }
             )
     candidates, sibling_count = _filter_poisoned_feed_siblings(profile, candidates, poisoned_items)
@@ -1584,6 +1597,8 @@ def _qualify_candidate(
     article["article_verified"] = True
     article["article_url"] = final_url
     article["article_content_sha256"] = content_hash
+    if document.get("archive_path"):
+        article["article_archive_path"] = document["archive_path"]
     article["article_claim_span"] = claim_span
     article["discovered_via"] = candidate.get("search_url")
     article["publisher"] = candidate.get("publisher") or urllib.parse.urlparse(final_url).hostname
@@ -2033,6 +2048,9 @@ def attach_third_party_news(profile: dict[str, Any], items: list[dict[str, Any]]
             retrieved_at=first.get("retrieved_at") or utc_now(), content_sha256=first.get("article_content_sha256") or first.get("content_sha256"),
             effective_at=first.get("published_at") or first.get("date"), extraction_method=str(first.get("extraction_method") or "publisher_article_html"),
         )
+        archive_path = first.get("article_archive_path") or first.get("archive_path")
+        if archive_path:
+            records["public_activity"]["archive_path"] = archive_path
         records["public_activity"]["claim_span"] = str(first.get("article_claim_span") or first.get("claim_span") or first.get("title") or "")[:1000]
         if isinstance(first.get("quote"), dict):
             records["public_activity"]["quote"] = first["quote"]

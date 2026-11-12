@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -363,7 +365,8 @@ class G4Tests(unittest.TestCase):
         self.assertNotEqual(result["rule"], "g4_registry_exact_identity")
 
     def test_name_address_rule_is_additive_and_records_span(self) -> None:
-        result = assess_g4_ownership(profile(website="", raw={"forretningsadresse.adresse": "Main Street 1", "forretningsadresse.postnummer": "0123", "forretningsadresse.poststed": "Oslo", "epostadresse": "post@other.no"}), site(), candidate_source="name_derived_no")
+        with patch.dict(os.environ, {"SIGNALPOST_G4_ADDRESS_TIEBREAK": "0"}, clear=False):
+            result = assess_g4_ownership(profile(website="", raw={"forretningsadresse.adresse": "Main Street 1", "forretningsadresse.postnummer": "0123", "forretningsadresse.poststed": "Oslo", "epostadresse": "post@other.no"}), site(), candidate_source="name_derived_no")
         self.assertTrue(result["publishable"])
         self.assertEqual(result["rule"], "g4_name_address")
         self.assertIn("registered address", result["evidence_span"])

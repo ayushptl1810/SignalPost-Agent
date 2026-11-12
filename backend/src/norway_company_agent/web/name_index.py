@@ -22,6 +22,13 @@ from .website import normalize_homepage, registered_domain
 UNIQUE_NAME_PROOF_ENV = "SIGNALPOST_UNIQUE_NAME_PROOF"
 REGISTRY_NAME_INDEX_ENV = "SIGNALPOST_REGISTRY_NAME_INDEX"
 DEFAULT_REGISTRY_NAME_INDEX = "data/registry-name-index.json.gz"
+# S61: v2 counts name owners without each company's own same-name sub-units.
+DEFAULT_REGISTRY_NAME_INDEX_V2 = "data/registry-name-index-v2.json.gz"
+NAME_INDEX_OWN_BRANCHES_ENV = "SIGNALPOST_NAME_INDEX_OWN_BRANCHES"
+REGISTRY_NAME_ADDRESSES_ENV = "SIGNALPOST_REGISTRY_NAME_ADDRESSES"
+DEFAULT_REGISTRY_NAME_ADDRESSES = "data/registry-name-addresses.json.gz"
+G4_ADDRESS_TIEBREAK_ENV = "SIGNALPOST_G4_ADDRESS_TIEBREAK"
+G4_TRUNCATED_NAME_ENV = "SIGNALPOST_G4_TRUNCATED_NAME"
 
 # Keep this list local to avoid importing web.candidates while first_party.py
 # imports this module. It intentionally covers the same consumer mailboxes
@@ -35,6 +42,7 @@ WEBMAIL_DOMAINS = frozenset({
 })
 
 _INDEX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_ADDRESS_INDEX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 _NAME_COUNT_CACHE: dict[tuple[str, int, int, str], int] = {}
 
 G4_OPERATING_SUFFIXES = frozenset({
@@ -130,15 +138,6 @@ def _lazy_payload(data: bytes) -> dict[str, Any]:
         value_start = marker_start + len(marker)
         value_end = _json_value_end(data, value_start)
         sections[key] = (value_start, value_end)
-    optional_sections: dict[str, tuple[int, int]] = {}
-    for key in ("name_key_addresses", "name_prefix_addresses"):
-        marker = f'"{key}":'.encode("ascii")
-        marker_start = data.find(marker)
-        if marker_start < 0:
-            continue
-        value_start = marker_start + len(marker)
-        value_end = _json_value_end(data, value_start)
-        optional_sections[key] = (value_start, value_end)
     counts: dict[str, Any] = {}
     counts_marker = b'"counts":'
     counts_start = data.find(counts_marker)
@@ -157,10 +156,37 @@ def _lazy_payload(data: bytes) -> dict[str, Any]:
     # candidate by the reverse-owner guard. Materialize only this section; the
     # million-key name map remains exact-key/lazy.
     domain_map._all()
-    payload: dict[str, Any] = {"name_keys": name_map, "domains": domain_map, "counts": counts}
-    for key, section in optional_sections.items():
-        payload[key] = _LazyJsonMap(data, *section, values_are_lists=True)
-    return payload
+    return {"name_keys": name_map, "domains": domain_map, "counts": counts}
+
+
+def _lazy_address_payload(data: bytes) -> dict[str, Any]:
+    sections: dict[str, tuple[int, int]] = {}
+    for key in ("name_key_addresses", "name_prefix_addresses"):
+        marker = f'"{key}":'.encode("ascii")
+        marker_start = data.find(marker)
+        if marker_start < 0:
+            continue
+        value_start = marker_start + len(marker)
+        value_end = _json_value_end(data, value_start)
+        sections[key] = (value_start, value_end)
+    if not sections:
+        raise ValueError("missing registry address index sections")
+    counts: dict[str, Any] = {}
+    counts_marker = b'"counts":'
+    counts_start = data.find(counts_marker)
+    if counts_start >= 0:
+        value_start = counts_start + len(counts_marker)
+        value_end = _json_value_end(data, value_start)
+        try:
+            parsed_counts = json.loads(data[value_start:value_end].decode("utf-8"))
+            if isinstance(parsed_counts, dict):
+                counts = parsed_counts
+        except (ValueError, json.JSONDecodeError):
+            counts = {}
+    return {
+        key: _LazyJsonMap(data, *section, values_are_lists=True)
+        for key, section in sections.items()
+    } | {"counts": counts}
 
 
 def unique_name_proof_enabled(env: dict[str, str] | None = None) -> bool:
@@ -180,7 +206,13 @@ def name_key(name: Any) -> str:
 
 
 def _default_index_path() -> Path:
-    return Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_NAME_INDEX
+    root = Path(__file__).resolve().parents[3]
+    if str(os.environ.get(NAME_INDEX_OWN_BRANCHES_ENV, "1")).strip() != "0":
+        candidate = root / DEFAULT_REGISTRY_NAME_INDEX_V2
+        # v2 is only safe with the S61 page-address guard, which needs the postcode table.
+        if candidate.exists() and (root / "data" / "norwegian-postcodes.json.gz").exists():
+            return candidate
+    return root / DEFAULT_REGISTRY_NAME_INDEX
 
 
 def registry_name_index_path() -> Path:
@@ -220,12 +252,58 @@ def load_registry_name_index() -> dict[str, Any]:
                     if isinstance(owners, list)
                 },
                 "counts": payload.get("counts") if isinstance(payload.get("counts"), dict) else {},
-                "name_key_addresses": payload.get("name_key_addresses") if isinstance(payload.get("name_key_addresses"), dict) else {},
-                "name_prefix_addresses": payload.get("name_prefix_addresses") if isinstance(payload.get("name_prefix_addresses"), dict) else {},
             }
         else:
             normalized = _lazy_payload(raw)
         _INDEX_CACHE[cache_key] = normalized
+        return normalized
+    except (OSError, ValueError, TypeError, json.JSONDecodeError, gzip.BadGzipFile):
+        return {}
+
+
+def address_index_enabled(env: dict[str, str] | None = None) -> bool:
+    values = env if env is not None else os.environ
+    return (
+        str(values.get(G4_ADDRESS_TIEBREAK_ENV, "1")).strip() == "1"
+        or str(values.get(G4_TRUNCATED_NAME_ENV, "0")).strip() == "1"
+    )
+
+
+def _default_address_index_path() -> Path:
+    return Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_NAME_ADDRESSES
+
+
+def registry_name_addresses_path() -> Path:
+    configured = str(os.environ.get(REGISTRY_NAME_ADDRESSES_ENV, "")).strip()
+    return Path(configured) if configured else _default_address_index_path()
+
+
+def load_registry_name_addresses() -> dict[str, Any]:
+    """Load the S54 address index only when one of its gates is enabled."""
+    if not unique_name_proof_enabled() or not address_index_enabled():
+        return {}
+    path = registry_name_addresses_path()
+    try:
+        stat = path.stat()
+        cache_key = (str(path), int(stat.st_mtime_ns), int(stat.st_size))
+        cached = _ADDRESS_INDEX_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        with gzip.open(path, "rb") as handle:
+            raw = handle.read()
+        if len(raw) <= 1_000_000:
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                return {}
+            normalized = {
+                key: payload[key]
+                for key in ("name_key_addresses", "name_prefix_addresses")
+                if isinstance(payload.get(key), dict)
+            }
+            normalized["counts"] = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
+        else:
+            normalized = _lazy_address_payload(raw)
+        _ADDRESS_INDEX_CACHE[cache_key] = normalized
         return normalized
     except (OSError, ValueError, TypeError, json.JSONDecodeError, gzip.BadGzipFile):
         return {}
@@ -287,9 +365,9 @@ def registry_name_key_count(name: Any) -> int:
 
 def registry_name_key_addresses(name: Any) -> list[dict[str, Any]]:
     """Return address records for active entities sharing the exact name key."""
-    if not unique_name_proof_enabled():
+    if not unique_name_proof_enabled() or not address_index_enabled():
         return []
-    records = (load_registry_name_index().get("name_key_addresses") or {}).get(name_key(name), [])
+    records = (load_registry_name_addresses().get("name_key_addresses") or {}).get(name_key(name), [])
     return _decode_address_records(records)
 
 
@@ -305,10 +383,10 @@ def registry_name_prefix_key(name: Any) -> str:
 
 def registry_name_prefix_addresses(prefix: Any) -> list[dict[str, Any]]:
     """Return active address records whose registered name starts with prefix."""
-    if not unique_name_proof_enabled():
+    if not unique_name_proof_enabled() or not address_index_enabled():
         return []
     key = " ".join(fold_tokens(prefix))
-    records = (load_registry_name_index().get("name_prefix_addresses") or {}).get(key, [])
+    records = (load_registry_name_addresses().get("name_prefix_addresses") or {}).get(key, [])
     return _decode_address_records(records)
 
 
@@ -320,20 +398,28 @@ def _decode_address_records(records: Any) -> list[dict[str, Any]]:
         if isinstance(record, dict):
             decoded.append(record)
             continue
-        if isinstance(record, (list, tuple)) and len(record) == 3:
-            organisation_number, postcode, street = record
+        parent_organisation_number = ""
+        if isinstance(record, (list, tuple)) and len(record) in {3, 4}:
+            organisation_number, postcode, street = record[:3]
+            if len(record) == 4:
+                parent_organisation_number = str(record[3] or "")
         elif isinstance(record, str):
-            parts = record.split("\t", 2)
-            if len(parts) != 3:
+            parts = record.split("\t", 3)
+            if len(parts) not in {3, 4}:
                 continue
             organisation_number, postcode, street = parts
+            if len(parts) == 4:
+                organisation_number, postcode, street, parent_organisation_number = parts
         else:
             continue
-        decoded.append({
+        decoded_record = {
             "organisation_number": str(organisation_number),
             "postcode": str(postcode),
             "street": str(street),
-        })
+        }
+        if parent_organisation_number:
+            decoded_record["parent_organisation_number"] = parent_organisation_number
+        decoded.append(decoded_record)
     return decoded
 
 
@@ -343,7 +429,12 @@ def active_registry_row(row: dict[str, Any]) -> bool:
         "konkurs", "Konkurs", "underAvvikling", "Under avvikling", "underTvangsavviklingEllerTvangsopplosning",
         "tvangsavvikletPgaManglendeSlettingDato", "erSlettet", "deleted",
     )
-    return not any(str(row.get(key) or "").strip().casefold() in {"true", "1", "yes", "ja"} for key in false_when_active)
+    if any(str(row.get(key) or "").strip().casefold() in {"true", "1", "yes", "ja"} for key in false_when_active):
+        return False
+    return not any(
+        str(row.get(key) or "").strip()
+        for key in ("slettedato", "Slettedato", "sletteDato", "deleted_at", "deletedAt")
+    )
 
 
 def related_registry_numbers(profile: dict[str, Any]) -> set[str]:
@@ -393,17 +484,27 @@ def domain_owner_guard(profile: dict[str, Any], domain: str, page_numbers: set[s
 
 
 __all__ = [
+    "DEFAULT_REGISTRY_NAME_ADDRESSES",
     "DEFAULT_REGISTRY_NAME_INDEX",
+    "DEFAULT_REGISTRY_NAME_INDEX_V2",
+    "NAME_INDEX_OWN_BRANCHES_ENV",
+    "REGISTRY_NAME_ADDRESSES_ENV",
     "REGISTRY_NAME_INDEX_ENV",
     "UNIQUE_NAME_PROOF_ENV",
+    "address_index_enabled",
     "active_registry_row",
     "distinctive_name_tokens",
     "domain_owner_guard",
+    "load_registry_name_addresses",
     "load_registry_name_index",
     "name_key",
     "registry_domains_for_row",
+    "registry_name_addresses_path",
     "registry_name_key_count",
+    "registry_name_key_addresses",
     "registry_name_index_path",
+    "registry_name_prefix_addresses",
+    "registry_name_prefix_key",
     "related_registry_numbers",
     "unique_name_proof_enabled",
 ]

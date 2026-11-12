@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
 from ..cache.universe import CACHE_SCHEMA_VERSION
-from ..core.identity import apply_website_identity_gate
+from ..core.identity import apply_g4_site_social_links, apply_website_identity_gate
 from ..web.name_index import load_registry_name_index, registry_name_key_count
 from ..registry.sampling import stratum
 from ..web.candidates import (
@@ -922,6 +922,8 @@ def process_record(
         future = None
         if request_policy:
             request_policy.clear_homepage_cache()
+    if website_g4_record and not website_record:
+        apply_g4_site_social_links(website_g4_record)
     org = str(record.get("organisation_number"))
     website_state = _final_state(candidate_results, published=bool(website_record))
     website_g4_state = "not_checked" if gate != "g4" else _final_state(candidate_results, published=bool(website_g4_record))
@@ -932,7 +934,8 @@ def process_record(
             website_g4_state = "failed"
     website_value = (website_record or {}).get("value") or {}
     website_g4_value = (website_g4_record or {}).get("value") or {}
-    social_links = website_value.get("social_links") or []
+    social_value = website_value if website_record else website_g4_value
+    social_links = social_value.get("social_links") or []
     social_state = "available" if social_links else ("blocked" if website_record else "not_checked")
     contact = _contact_fields(record, website_record or {}) if website_record else {}
     contact_state = "available" if contact.get("matched_registry") else ("not_available" if website_record else "not_checked")

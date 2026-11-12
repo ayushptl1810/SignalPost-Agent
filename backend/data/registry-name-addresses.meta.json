@@ -1,0 +1,13 @@
+{
+  "address_record_count": 1022199,
+  "artifact": "data/registry-name-addresses.json.gz",
+  "built_at": "2026-11-11T19:45:55.412445Z",
+  "input": "data/brreg-enheter.csv",
+  "input_sha256": "8483831efe73d873460e4c6765c98f46a1937a59b763c074ea32a6d2e657bc70",
+  "name_key_address_count": 674609,
+  "name_prefix_address_count": 21670,
+  "output_sha256": "1b5f5d5c42883d5f98c8c96ce0d438d46377c1fe02abfd6d35edd238559ea8af",
+  "schema": 1,
+  "underunits": "data/brreg-underenheter.json.gz",
+  "underunits_sha256": "2ea481ba8054740b5e5fa2dbe6d2411652a90e9b2f995a794a3ad94d9b922b9c"
+}

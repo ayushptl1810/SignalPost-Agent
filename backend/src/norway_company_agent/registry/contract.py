@@ -938,6 +938,117 @@ def _dated_activity_events(profile: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(event_rows, key=priority)
 
 
+_NACE_EN: dict[str, str] | None = None
+_LEGAL_FORM_EN = {
+    "AS": "limited company",
+    "ASA": "public limited company",
+    "ENK": "sole proprietorship",
+    "NUF": "Norwegian branch of a foreign company",
+    "DA": "general partnership",
+    "ANS": "general partnership",
+    "KS": "limited partnership",
+    "SA": "cooperative",
+    "BRL": "housing cooperative",
+    "ESEK": "jointly owned property (sameie)",
+    "STI": "foundation",
+    "FLI": "association",
+    "SF": "state enterprise",
+    "KF": "municipal enterprise",
+    "IKS": "inter-municipal company",
+    "PRE": "shipping partnership",
+}
+
+
+_STATE_EN = {
+    "not_available": "checked, none found",
+    "blocked": "not verified (a candidate site refused our request)",
+    "failed": "not checked (the request failed)",
+    "not_checked": "not checked",
+    "ambiguous": "uncertain match, withheld",
+    "not_applicable": "not applicable",
+}
+_FAMILY_EN = {
+    "official_website": "official website",
+    "social_profile": "company social profile",
+    "hiring_signal": "hiring signal",
+    "dated_news": "dated news",
+}
+
+
+def _quote_body(text: str) -> str:
+    """Quote text without trailing punctuation so the sentence ends once."""
+    body = str(text or "")[:400].strip()
+    if len(body) > 1 and body[0] in '"\u201c' and body[-1] in '"\u201d':
+        body = body[1:-1].strip()
+    return body.replace('"', "'").replace("\u201c", "'").replace("\u201d", "'").rstrip(" .;:,!")
+
+
+def synthesis_english_enabled() -> bool:
+    """S61: deterministic English overview and SSB English industry titles."""
+    return str(os.environ.get("SIGNALPOST_SYNTHESIS_ENGLISH", "1")).strip() != "0" and synthesis_wording_enabled()
+
+
+def _nace_english(code: str) -> str:
+    """Official SSB English SN2025 title for a NACE code; '' when unknown."""
+    global _NACE_EN
+    if _NACE_EN is None:
+        path = Path(__file__).resolve().parents[3] / "data" / "nace-sn2025-en.json"
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8")).get("codes")
+            _NACE_EN = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError, AttributeError):
+            _NACE_EN = {}
+    code = str(code or "").strip()
+    return "" if not code or code == "00.000" else str(_NACE_EN.get(code) or "")
+
+
+def _place_title(value: Any) -> str:
+    """OSLO -> Oslo, NORD-AURDAL -> Nord-Aurdal, SØR-VARANGER -> Sør-Varanger."""
+    text = str(value or "").strip()
+    return "-".join(" ".join(word.capitalize() for word in part.split()) for part in text.split("-")) if text else ""
+
+
+def _synthesis_overview_statement(profile: dict[str, Any]) -> str:
+    raw = profile.get("raw") or {}
+    name = str(profile.get("name") or raw.get("navn") or "This company").strip()
+    form_code = str(profile.get("legal_form") or raw.get("organisasjonsform.kode") or "").strip().upper()
+    form = _LEGAL_FORM_EN.get(form_code)
+    form_text = f"a {form} ({form_code})" if form else (f"a registered {form_code} entity" if form_code else "a registered entity")
+    if form_text.startswith("a a") or (form and form[0] in "aeiou"):
+        form_text = "an" + form_text[1:]
+    place = _place_title(profile.get("municipality") or raw.get("forretningsadresse.kommune") or raw.get("postadresse.kommune"))
+    code = str(profile.get("industry_code") or raw.get("naeringskode1.kode") or "").strip()
+    industry = _nace_english(code)
+    parts = [f"{name} is {form_text}" + (f" registered in {place}" if place else "")]
+    if industry:
+        parts[0] += f", working in {industry[0].lower() + industry[1:]} (NACE {code})"
+    founded = _synthesis_date(raw.get("stiftelsesdato")) or _synthesis_date(raw.get("registreringsdatoenhetsregisteret"))
+    details = []
+    if founded:
+        details.append(f"founded {founded}")
+    employees = profile.get("employees")
+    try:
+        employees = int(employees) if employees not in (None, "") else None
+    except (TypeError, ValueError):
+        employees = None
+    if employees:
+        details.append(f"{employees} registered employee{'s' if employees != 1 else ''}")
+    else:
+        details.append("employees not reported")
+    return parts[0] + "; " + ", ".join(details) + "."
+
+
+def _synthesis_family_state(claims: list[dict[str, Any]], rows: list[dict[str, Any]], label: str) -> str:
+    """State of an unavailable family, matching the hybrid projection's fallback source."""
+    state = next((str(item.get("availability")) for item in rows if item.get("availability")), "")
+    if not state and label == "news" and os.environ.get("SIGNALPOST_SYNTHESIS_NEWS_STATE", "1") != "0":
+        # batch.py projects dated_news from public_activity when no news item exists.
+        activity = next((item for item in _synthesis_claims(claims, "public_activity") if item.get("availability")), {})
+        fallback = "" if activity.get("detail_state") == "not_fetched" else str(activity.get("availability") or "")
+        state = "not_available" if fallback == "available" else fallback
+    return state or "not_checked"
+
+
 def _synthesis_v2(
     profile: dict[str, Any],
     claims: list[dict[str, Any]],
@@ -987,7 +1098,23 @@ def _synthesis_v2(
     description_refs = _synthesis_refs(claims, evidence_by_id, "official_website", "public_brand") if website_description else _synthesis_refs(claims, evidence_by_id, "legal_identity")
     if not description_refs:
         description_refs = [field_evidence_ids.get("website") or field_evidence_ids.get("registry")] if field_evidence_ids.get("website") or field_evidence_ids.get("registry") else fallback_refs
-    what_it_does = _synthesis_sentence(f"What it does: {description_clause}.", description_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    if synthesis_english_enabled():
+        industry_en = _nace_english(nace)
+        industry_part = f"{industry_en} (NACE {nace})" if industry_en else (f"{industry} (NACE {reported_nace})" if industry and reported_nace else (industry or "industry not reported"))
+        # The overview already names the English industry; this sentence carries the company's own words.
+        if website_description:
+            what_statement = f'What it does, in its own words (website): "{_quote_body(website_description)}".'
+        elif activity:
+            what_statement = f'What it does, as registered (Norwegian): "{_quote_body(activity)}".'
+        else:
+            what_statement = f"What it does: {industry_part}."
+    else:
+        what_statement = f"What it does: {description_clause}."
+    what_it_does = _synthesis_sentence(what_statement, description_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    overview = None
+    if synthesis_english_enabled():
+        overview = _synthesis_sentence(_synthesis_overview_statement(profile), _synthesis_refs(claims, evidence_by_id, "legal_identity") or fallback_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+        sentences.append(overview)
     sentences.append(what_it_does)
 
     size_and_trend, revenue_grew = _synthesis_financial_sentence(profile, claims, evidence_by_id, field_evidence_ids, completed_at, fallback_refs=fallback_refs)
@@ -1000,7 +1127,11 @@ def _synthesis_v2(
     ceo = next((_synthesis_role_name(role) for role in roles if isinstance(role, dict) and any(token in _synthesis_role_label(role) for token in ("daglig leder", "chief executive", "ceo", "managing director"))), "")
     chair = next((_synthesis_role_name(role) for role in roles if isinstance(role, dict) and any(token in _synthesis_role_label(role) for token in ("styrets leder", "board chair", "chairperson", "chair"))), "")
     leader_refs = _synthesis_refs(claims, evidence_by_id, "leadership") or ([field_evidence_ids["roles"]] if field_evidence_ids.get("roles") else fallback_refs)
-    who_runs_it = _synthesis_sentence(f"Who runs it: CEO {ceo or 'not found'}; board chair {chair or 'not found'}.", leader_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
+    if synthesis_english_enabled() and ceo and ceo == chair:
+        who_statement = f"Who runs it: {ceo} is both CEO and board chair."
+    else:
+        who_statement = f"Who runs it: CEO {ceo or 'not found'}; board chair {chair or 'not found'}."
+    who_runs_it = _synthesis_sentence(who_statement, leader_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
     sentences.append(who_runs_it)
 
     footprint_parts: list[str] = []
@@ -1018,12 +1149,21 @@ def _synthesis_v2(
             footprint_parts.append(found_text)
             footprint_refs.extend(_synthesis_refs(claims, evidence_by_id, *fields))
         else:
-            state = next((str(item.get("availability")) for item in rows if item.get("availability")), "not_checked")
+            state = _synthesis_family_state(claims, rows, label)
             if synthesis_wording_enabled() and state.casefold() == "not_checked":
                 footprint_parts.append(f"{label} not checked")
             else:
-                footprint_parts.append(f"{label} not found ({state})")
+                footprint_parts.append(f"{label} {_STATE_EN.get(state, 'not found')}" if synthesis_english_enabled() else f"{label} not found ({state})")
             footprint_refs.extend(_synthesis_refs(claims, evidence_by_id, *fields))
+    if synthesis_english_enabled():
+        grouped: dict[str, list[str]] = {}
+        for part in footprint_parts:
+            label, _, phrase = part.partition(" ")
+            grouped.setdefault(phrase, []).append(label)
+        footprint_parts = [
+            (" and ".join(labels) if len(labels) < 3 else ", ".join(labels[:-1]) + " and " + labels[-1]) + " " + phrase
+            for phrase, labels in grouped.items()
+        ]
     footprint = _synthesis_sentence("Footprint: " + "; ".join(footprint_parts) + ".", footprint_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
     sentences.append(footprint)
 
@@ -1074,7 +1214,7 @@ def _synthesis_v2(
         if any(item.get("availability") == "available" and item.get("value") not in (None, "", [], {}) for item in rows):
             continue
         source = next((item for item in rows if item.get("availability")), {})
-        state = str(source.get("availability") or "not_checked")
+        state = _synthesis_family_state(claims, rows, "news" if family == "dated_news" else family)
         refs = _synthesis_refs(claims, evidence_by_id, *fields)
         missing_families.append({
             "family": family,
@@ -1083,8 +1223,11 @@ def _synthesis_v2(
             **_synthesis_sentence(str(source.get("note") or default_reason), refs, evidence_by_id, completed_at, fallback_refs=fallback_refs),
         })
         unknown_refs.extend(refs)
-        unknown_labels.append(f"{family} ({state})")
-    unknown_statement = "Unknowns: " + ("; ".join(unknown_labels) if unknown_labels else "none reported") + "."
+        unknown_labels.append(_FAMILY_EN.get(family, family) if synthesis_english_enabled() else f"{family} ({state})")
+    if synthesis_english_enabled():
+        unknown_statement = "Not established from the checked sources: " + (", ".join(unknown_labels) if unknown_labels else "nothing; every scored family was found") + "."
+    else:
+        unknown_statement = "Unknowns: " + ("; ".join(unknown_labels) if unknown_labels else "none reported") + "."
     unknown_sentence = _synthesis_sentence(unknown_statement, unknown_refs, evidence_by_id, completed_at, fallback_refs=fallback_refs)
     sentences.append(unknown_sentence)
 
@@ -1099,10 +1242,13 @@ def _synthesis_v2(
         sentences.append(inference)
 
     method_sentence = _synthesis_sentence("This summary uses retained, dated registry and verified first-party evidence; unverified details remain unknown.", _synthesis_refs(claims, evidence_by_id, "legal_identity", "refresh_metadata"), evidence_by_id, completed_at, fallback_refs=fallback_refs)
-    sentences.append(method_sentence)
+    if not synthesis_english_enabled():
+        # S61: the overview sentence replaces this boilerplate within the length budget.
+        sentences.append(method_sentence)
     text = " ".join(item["text"] for item in sentences)
     return {
         "version": 2,
+        **({"overview": [overview]} if overview else {}),
         "what_it_does": [what_it_does],
         "size_and_trend": [size_and_trend],
         "who_runs_it": [who_runs_it],

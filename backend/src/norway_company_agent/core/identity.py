@@ -22,6 +22,11 @@ NAME_DOMAIN_GENERIC = frozenset({
     "transport", "invest", "service", "consult", "regnskap", "eiendom",
 })
 SOCIAL_DOMAIN_GENERIC = NAME_DOMAIN_GENERIC | frozenset({"post", "info", "firma", "norway"})
+SOCIAL_G4_SITE_ENV = "SIGNALPOST_SOCIAL_G4_SITE"
+SOCIAL_LEGAL_NAME_REASONS = frozenset({
+    "normalized legal-name sequence appears in the social handle",
+    "single distinctive legal-name token appears in the social handle",
+})
 
 
 MAX_OTHER_ORG_NUMBERS = 3
@@ -237,6 +242,42 @@ def assess_social_identity(profile: dict[str, Any], link: dict[str, str], *, dom
         "reason": reason,
         "method": "deterministic_social_handle_identity_v1",
     }
+
+
+def social_g4_site_enabled(env: Any = None) -> bool:
+    """Allow high-confidence name-handle links on a website published by G4."""
+    values = os.environ if env is None else env
+    return str(values.get(SOCIAL_G4_SITE_ENV, "1")).strip() != "0"
+
+
+def apply_g4_site_social_links(website: dict[str, Any]) -> dict[str, Any]:
+    """Select conservative social links after a G4-only website publication."""
+    value = website.setdefault("value", {})
+    if not social_g4_site_enabled():
+        value["social_links"] = []
+        return website
+
+    accepted: list[dict[str, str]] = []
+    accepted_by_platform: dict[str, int] = {}
+    for item in value.get("social_link_assessments") or []:
+        if not isinstance(item, dict) or item.get("publishable") is not True:
+            continue
+        if str(item.get("reason") or "") not in SOCIAL_LEGAL_NAME_REASONS:
+            continue
+        try:
+            identity_score = float(item.get("identity_score") or 0.0)
+        except (TypeError, ValueError):
+            identity_score = 0.0
+        if identity_score < 0.95:
+            continue
+        platform = str(item.get("platform") or "unknown")
+        url = str(item.get("url") or "")
+        if not url or accepted_by_platform.get(platform, 0) >= 2:
+            continue
+        accepted.append({"platform": platform, "url": url})
+        accepted_by_platform[platform] = accepted_by_platform.get(platform, 0) + 1
+    value["social_links"] = accepted
+    return website
 
 
 def apply_website_identity_gate(profile: dict[str, Any], website: dict[str, Any]) -> dict[str, Any]:

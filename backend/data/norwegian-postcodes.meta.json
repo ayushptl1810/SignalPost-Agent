@@ -1,0 +1,6 @@
+{
+  "input": "data/brreg-enheter.csv",
+  "input_sha256": "8483831efe73d873460e4c6765c98f46a1937a59b763c074ea32a6d2e657bc70",
+  "output_sha256": "03798f8e84e7c2bf3228ee773990dd69dd04c9ccde28096bb318272bef250319",
+  "postcodes": 5046
+}

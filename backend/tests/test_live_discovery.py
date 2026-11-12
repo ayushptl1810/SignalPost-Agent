@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 import time
 import unittest
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -107,7 +109,12 @@ class LiveDiscoveryTests(unittest.TestCase):
         candidates = candidate_domains(record)
         resolved = {item["domain"]: {"resolved": True} for item in candidates}
         started = time.monotonic()
-        result = process_record(record, gate="g4", fetcher=fake_fetch, resolved_domains=resolved, timeout=30.0, max_seconds=0.2)
+        with patch.dict(
+            os.environ,
+            {"SIGNALPOST_G4_ADDRESS_TIEBREAK": "0", "SIGNALPOST_G4_TRUNCATED_NAME": "0"},
+            clear=False,
+        ):
+            result = process_record(record, gate="g4", fetcher=fake_fetch, resolved_domains=resolved, timeout=30.0, max_seconds=0.2)
 
         assert time.monotonic() - started < 0.35
         assert result["states"]["official_website_g4"] == "available"

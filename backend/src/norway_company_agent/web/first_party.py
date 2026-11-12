@@ -118,9 +118,9 @@ def final_publish_gate_enabled(env: dict[str, str] | None = None) -> bool:
 
 
 def g4_address_tiebreak_enabled(env: dict[str, str] | None = None) -> bool:
-    """Enable S54's exact-address tie break only when the owner opts in."""
+    """Keep S54's audited exact-address tie break enabled unless disabled."""
     values = env if env is not None else os.environ
-    return str(values.get(G4_ADDRESS_TIEBREAK_ENV, "0")).strip() == "1"
+    return str(values.get(G4_ADDRESS_TIEBREAK_ENV, "1")).strip() == "1"
 
 
 def g4_truncated_name_enabled(env: dict[str, str] | None = None) -> bool:
@@ -488,6 +488,24 @@ def _same_registry_address(left: dict[str, Any], street: str, postcode: str) -> 
     )
 
 
+def _address_peer_is_live(record: dict[str, Any], own_org: str) -> bool:
+    organisation_number = digits_only(record.get("organisation_number"))
+    if not organisation_number or organisation_number == own_org:
+        return False
+    parent = digits_only(
+        record.get("parent_organisation_number")
+        or record.get("overordnetEnhet")
+        or record.get("overordnet_enhet")
+    )
+    if parent and parent == own_org:
+        return False
+    if any(str(record.get(key) or "").strip() for key in ("slettedato", "Slettedato", "deleted_at", "deletedAt")):
+        return False
+    if record.get("deleted") is True or record.get("active") is False or record.get("registry_active") is False:
+        return False
+    return True
+
+
 def _g4_address_tiebreak(
     profile: dict[str, Any],
     text: str,
@@ -505,21 +523,16 @@ def _g4_address_tiebreak(
     name_match = bool(name_tokens and name_tokens <= page_tokens)
     address = _address_page_evidence(text, street, postcode, place)
     own_org = digits_only(profile.get("organisation_number"))
+    live_peers = [record for record in peers if isinstance(record, dict) and _address_peer_is_live(record, own_org)]
     same_address_entities = sorted({
         digits_only(record.get("organisation_number"))
-        for record in peers
-        if isinstance(record, dict)
-        and digits_only(record.get("organisation_number"))
-        and digits_only(record.get("organisation_number")) != own_org
-        and _same_registry_address(record, street, postcode)
+        for record in live_peers
+        if _same_registry_address(record, street, postcode)
     })
     peer_postcodes = {
         digits_only(record.get("organisation_number")): re.sub(r"\D", "", str(record.get("postcode") or ""))
-        for record in peers
-        if isinstance(record, dict)
-        and digits_only(record.get("organisation_number"))
-        and digits_only(record.get("organisation_number")) != own_org
-        and len(re.sub(r"\D", "", str(record.get("postcode") or ""))) == 4
+        for record in live_peers
+        if len(re.sub(r"\D", "", str(record.get("postcode") or ""))) == 4
     }
     page_postcodes = set(re.findall(r"(?<!\d)\d{4}(?!\d)", text))
     chain_entities = sorted(org for org, peer_postcode in peer_postcodes.items() if peer_postcode in page_postcodes)
@@ -857,6 +870,71 @@ def _visible_page_text(website: dict[str, Any]) -> str:
     return " ".join(str(part or "") for part in parts)
 
 
+_POSTCODE_TABLE: dict[str, list[str]] | None = None
+_PAGE_POSTCODE = re.compile(r"(?<!\d)(\d{4})\s+([A-ZÆØÅ][A-Za-zÆØÅæøå-]+)")
+
+
+def _postcode_table() -> dict[str, list[str]]:
+    """Postcode -> [postal town, municipality number]; fails open to empty."""
+    global _POSTCODE_TABLE
+    if _POSTCODE_TABLE is None:
+        import gzip
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[3] / "data" / "norwegian-postcodes.json.gz"
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            _POSTCODE_TABLE = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            _POSTCODE_TABLE = {}
+    return _POSTCODE_TABLE
+
+
+def _contradicting_page_address(profile: dict[str, Any], text: str) -> list[str]:
+    """S61: real postcode+town pairs on the page, if none is in a registered municipality.
+
+    A pair counts only when the town matches that postcode's postal town, so a
+    year such as "2026 Kirkenes" is not read as an address. Returns [] when the
+    page shows no address, or when any address matches a registered postcode or
+    municipality. Kill switch: SIGNALPOST_UNIQUE_NAME_ADDRESS_GUARD=0.
+    """
+    if str(os.environ.get("SIGNALPOST_UNIQUE_NAME_ADDRESS_GUARD", "1")).strip() == "0":
+        return []
+    table = _postcode_table()
+    if not table:
+        return []
+    raw = _registry_raw(profile)
+    registered_codes: set[str] = set()
+    for source in (profile.get("business_address"), profile.get("postal_address")):
+        if isinstance(source, dict) and source.get("postnummer"):
+            registered_codes.add(str(source.get("postnummer")).strip())
+    for key in ("postal_code", "postcode"):
+        if profile.get(key):
+            registered_codes.add(str(profile.get(key)).strip())
+    for key in ("forretningsadresse.postnummer", "Forretningsadresse.postnummer", "postadresse.postnummer"):
+        if raw.get(key):
+            registered_codes.add(str(raw.get(key)).strip())
+    registered_municipalities = {table[code][1] for code in registered_codes if code in table and table[code][1]}
+    for key in ("municipality_number",):
+        if profile.get(key):
+            registered_municipalities.add(str(profile.get(key)).strip())
+    for key in ("forretningsadresse.kommunenummer", "postadresse.kommunenummer"):
+        if raw.get(key):
+            registered_municipalities.add(str(raw.get(key)).strip())
+    if not registered_codes and not registered_municipalities:
+        return []
+    found: list[str] = []
+    for code, town in _PAGE_POSTCODE.findall(text):
+        entry = table.get(code)
+        if not entry or not entry[0].split()[0].startswith(town.upper().split("-")[0]):
+            continue
+        if code in registered_codes or entry[1] in registered_municipalities:
+            return []
+        found.append(f"{code} {entry[0]}")
+    return sorted(set(found))
+
+
 def _unique_name_domain_proof(
     profile: dict[str, Any],
     website: dict[str, Any],
@@ -916,6 +994,12 @@ def _unique_name_domain_proof(
     if page_numbers - {own_number}:
         result["reason"] = "other_organisation_number_on_page"
         return result
+    if own_number not in page_numbers:
+        contradicting = _contradicting_page_address(profile, _visible_page_text(website))
+        if contradicting:
+            result["reason"] = "contradicting_page_address"
+            result["contradicting_addresses"] = contradicting
+            return result
     if not safe:
         result["reason"] = "existing_identity_or_safety_gate_failed"
         return result
@@ -1255,7 +1339,13 @@ def assess_g4_ownership(
     address_tiebreak_applicable = bool(
         str(candidate_source or "").startswith("name_")
         and final_domain.endswith(".no")
-        and unique_name_proof.get("reason") == "name_key_not_unique"
+        and (
+            unique_name_proof.get("reason") == "name_key_not_unique"
+            # S61: with own branches no longer counted (v2 index) a name can be
+            # unique yet fail the identity gate; the stricter street+postcode
+            # tie-break must still be able to prove it (Cementen).
+            or (unique_name_proof.get("key_count") == 1 and unique_name_proof.get("reason") == "existing_identity_or_safety_gate_failed")
+        )
     )
     if address_tiebreak_applicable:
         address_tiebreak = _g4_address_tiebreak(
@@ -1313,10 +1403,6 @@ def assess_g4_ownership(
             "chain_veto": False,
             "chain_entities": [],
         }
-    address_guard_blocks_existing = bool(
-        (address_tiebreak.get("enabled") and address_tiebreak_applicable and (address_tiebreak.get("same_address_entity") or address_tiebreak.get("chain_veto")))
-        or (truncated_tiebreak.get("enabled") and truncated_domain_match and (truncated_tiebreak.get("same_address_entity") or truncated_tiebreak.get("chain_veto")))
-    )
     # Search results are only nominations, but a live .no homepage can use the
     # same conservative name+postcode rule as the audited name-derived route.
     # Keep every existing identity, directory, related-entity, delegated-contact,
@@ -1342,18 +1428,20 @@ def assess_g4_ownership(
         rule = "g4_address_tiebreak"
     elif truncated_tiebreak.get("eligible"):
         rule = "g4_truncated_name_address"
-    elif safe and name_match and address_match and not branch_site and not address_guard_blocks_existing and (own_org_evidence or not signals.get("sports_name_only")):
+    elif safe and name_match and address_match and not branch_site and (own_org_evidence or not signals.get("sports_name_only")):
         rule = "g4_name_address"
     elif safe and registry_tie:
         rule = "g4_registry_tie"
     elif registry_exact_identity:
         rule = "g4_registry_exact_identity"
-    elif unique_name_proof.get("eligible"):
-        rule = "unique_legal_name_domain"
     elif allow_name_postcode and would_publish_name_postcode and name_postcode_guard:
+        # S61: postcode proof is stronger evidence; keep it ahead of the
+        # unique-name proof now that the v2 index makes more names unique.
         rule = "g4_name_derived_postcode"
     elif allow_name_postcode and would_publish_search_fill_name_postcode and name_postcode_guard:
         rule = "search_fill_name_derived_postcode"
+    elif unique_name_proof.get("eligible"):
+        rule = "unique_legal_name_domain"
     else:
         rule = None
     # This is the sole G4 exception to brand/chain related-only demotion.  All
