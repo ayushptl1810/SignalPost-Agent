@@ -3,25 +3,28 @@
   "envelopes": 100,
   "expected_count": 100,
   "scored_value_type_counts": {
+    "dated_activity": {
+      "available|string": 748
+    },
     "dated_news": {
-      "available|string": 35,
+      "available|string": 43,
       "blocked|null": 3,
-      "not_available|null": 94
+      "not_available|null": 91
     },
     "hiring_signal": {
       "not_available|null": 100
     },
     "official_website": {
-      "available|string": 10,
+      "available|string": 11,
       "blocked|null": 3,
-      "failed|null": 3,
-      "not_available|null": 84
+      "failed|null": 4,
+      "not_available|null": 82
     },
     "social_profile": {
       "available|string": 8,
       "blocked|null": 3,
-      "failed|null": 3,
-      "not_available|null": 91
+      "failed|null": 4,
+      "not_available|null": 89
     }
   },
   "violations": [],

@@ -1,26 +1,26 @@
 {
   "complete": true,
-  "built_at": "2026-11-06T11:14:38.418415Z",
-  "since": "Tue, 09 Jun 2026 10:31:30 GMT",
+  "built_at": "2026-11-13T13:29:38.802879Z",
+  "since": "Tue, 16 Jun 2026 12:45:06 GMT",
   "refresh_mode": "dated",
-  "pages_fetched": 273,
+  "pages_fetched": 272,
   "feed_cursor": {
     "next_url": null,
-    "id": "6a78d491-5070-444f-b707-0894388ae757",
-    "first_page_id": "ee474512-49f0-405c-afd9-900dc991ff51"
+    "id": "d00e4916-dc67-4692-9fbb-3183eac67217",
+    "first_page_id": "45b34e49-ea9e-4fac-b06a-194236e0e604"
   },
-  "first_page_id": "ee474512-49f0-405c-afd9-900dc991ff51",
-  "feed_entries_seen": 271459,
-  "unique_feed_uuids": 70121,
-  "inactive_unique_uuids": 60512,
-  "detail_requests": 9609,
-  "details_processed": 9609,
+  "first_page_id": "45b34e49-ea9e-4fac-b06a-194236e0e604",
+  "feed_entries_seen": 270077,
+  "unique_feed_uuids": 69435,
+  "inactive_unique_uuids": 59454,
+  "detail_requests": 9981,
+  "details_processed": 9981,
   "flushes": 1,
   "rekeyed_to_parent": true,
-  "parents": 3364,
-  "active_ads": 9417,
-  "input": 5947,
-  "mapped_to_parent": 5938,
+  "parents": 3483,
+  "active_ads": 9900,
+  "input": 6216,
+  "mapped_to_parent": 6202,
   "already_parent": 0,
-  "unmapped": 9
+  "unmapped": 14
 }

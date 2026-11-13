@@ -240,8 +240,13 @@ def build_index(
         prefix = _truncated_prefix(name)
         if prefix:
             truncated_prefixes.add(prefix)
+        # S63: a branch's declared website belongs to its parent company, so a
+        # company's own branches no longer count as "different" domain owners.
+        domain_owner = org
+        if ignore_own_branches and is_underunit:
+            domain_owner = digits_only(row.get("overordnetEnhet") or row.get("overordnetenhet") or "") or org
         for domain in domains:
-            domain_owners[domain].add(org)
+            domain_owners[domain].add(domain_owner)
 
     # Address records are additive exact-key/prefix lookup sections. Keep them
     # separate from the existing owner maps and retain only tied keys plus

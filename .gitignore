@@ -21,6 +21,7 @@ out/
 !/backend/data/registry-name-index-v2.meta.json
 !/backend/data/norwegian-postcodes.json.gz
 !/backend/data/norwegian-postcodes.meta.json
+!/backend/data/norwegian-news-collision-places.json.gz
 !/backend/data/nace-sn2025-en.json
 !/backend/data/registry-name-addresses.json.gz
 !/backend/data/registry-name-addresses.meta.json

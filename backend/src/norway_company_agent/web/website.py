@@ -30,6 +30,7 @@ from ..core.evidence import evidence
 from ..core.evidence_archive import archive_bytes, quote_for
 
 USER_AGENT = "builderr-signalpost-poc/0.1 (+https://builderr.ai)"
+FB_PROFILE_ID_ENV = "SIGNALPOST_FB_PROFILE_ID"
 SOCIAL_HOSTS = {
     "linkedin.com": "linkedin",
     "facebook.com": "facebook",
@@ -845,7 +846,7 @@ def normalize_social_url(url: str) -> dict[str, str] | None:
     parts = [part.strip() for part in parsed.path.split("/") if part.strip()]
     lowered = [part.casefold() for part in parts]
     rejected_first = {
-        "facebook": {"sharer", "sharer.php", "share", "share.php", "dialog", "policy.php", "privacy", "events", "groups", "plugins", "pages", "people", "profile", "home"},
+        "facebook": {"sharer", "sharer.php", "share", "share.php", "dialog", "policy.php", "privacy", "events", "groups", "plugins", "pages", "people", "profile", "home", "permalink.php", "story.php", "photo.php"},
         "instagram": {"p", "reel", "reels", "stories", "explore", "share", "intent", "home"},
         "x": {"intent", "share", "home", "search", "i"},
         "linkedin": {"share", "intent", "home", "feed"},
@@ -855,7 +856,11 @@ def normalize_social_url(url: str) -> dict[str, str] | None:
     if not parts or lowered[0] in rejected_first.get(platform, set()):
         return None
     if platform == "facebook" and lowered[0] == "profile.php":
-        return None
+        # Numeric page ids are kept so identity.py can admit a site's sole page id.
+        page_id = (urllib.parse.parse_qs(parsed.query).get("id") or [""])[0]
+        if str(os.environ.get(FB_PROFILE_ID_ENV, "1")).strip() == "0" or not page_id.isdigit():
+            return None
+        return {"platform": "facebook", "url": f"https://facebook.com/profile.php?id={page_id}"}
     if platform == "linkedin" and (lowered[0] != "company" or len(parts) < 2):
         return None
     if platform == "youtube" and lowered[0] not in {"channel", "user", "c"} and not parts[0].startswith("@"):

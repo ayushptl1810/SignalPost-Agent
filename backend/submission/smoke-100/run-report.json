@@ -1,12 +1,12 @@
 {
-  "run_id": "run-20261025T074732Z",
-  "started_at": "2026-10-25T07:47:32.793393Z",
-  "completed_at": "2026-10-25T07:51:00.102002Z",
+  "run_id": "s64-smoke100",
+  "started_at": "2026-11-13T13:30:18.426701Z",
+  "completed_at": "2026-11-13T13:33:25.771640Z",
   "envelope_shape": "hybrid",
   "full_envelope_path": null,
-  "output_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/out/envelopes.jsonl",
-  "profiles_output_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/out/profiles.jsonl",
-  "viewer_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/out/viewer.html",
+  "output_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/out/s64-smoke100/envelopes.jsonl",
+  "profiles_output_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/out/s64-smoke100/profiles.jsonl",
+  "viewer_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/out/s64-smoke100/viewer.html",
   "viewer_error": null,
   "expected_count": 100,
   "emitted_envelopes": 100,
@@ -48,7 +48,7 @@
         "2606:4700:10::ac42:93f3"
       ]
     },
-    "checked_at": 1792914469.530533,
+    "checked_at": 1794576634.051104,
     "company_site_reachable": true,
     "reachability_probe": {
       "enabled": true,
@@ -66,9 +66,9 @@
           "ok": true,
           "addresses": [
             "184.25.109.123",
-            "184.25.109.59",
-            "2600:140f:1600::b81b:c431",
-            "2600:140f:1600::b81b:c458"
+            "184.25.109.139",
+            "2600:140f:8a00::17c1:a531",
+            "2600:140f:8a00::17c1:a538"
           ]
         },
         {
@@ -92,19 +92,19 @@
           "host": "nrk.no",
           "ok": true,
           "status": 200,
-          "elapsed_ms": 1161.673
+          "elapsed_ms": 1187.277
         },
         {
           "host": "norge.no",
           "ok": true,
           "status": 200,
-          "elapsed_ms": 3112.267
+          "elapsed_ms": 2267.387
         },
         {
           "host": "regjeringen.no",
           "ok": false,
           "error": "HTTPError",
-          "elapsed_ms": 231.848
+          "elapsed_ms": 1284.175
         }
       ],
       "successful_homepages": 2,
@@ -114,46 +114,46 @@
   "company_site_egress_breaker": {
     "threshold": 30,
     "breaker_tripped": false,
-    "attempts": 251,
-    "successes": 196,
-    "connection_failures": 44,
-    "non_connection_failures": 11,
+    "attempts": 148,
+    "successes": 113,
+    "connection_failures": 29,
+    "non_connection_failures": 6,
     "errors": [
       {
         "kind": "blocked",
-        "count": 7
+        "count": 2
       },
       {
         "kind": "connect",
-        "count": 19
+        "count": 11
       },
       {
         "kind": "http",
         "count": 4
       },
       {
-        "kind": "resolution",
-        "count": 2
-      },
-      {
         "kind": "timeout",
-        "count": 23
+        "count": 18
       }
     ]
   },
   "warnings": [],
+  "empty_available_guard": {
+    "enabled": true,
+    "rows_rewritten": 0
+  },
   "operations": {
-    "requests": 1028,
-    "bytes": 26775422,
+    "requests": 974,
+    "bytes": 26425559,
     "third_party_cost_usd": 0.0,
     "phase_timings_ms": {
-      "discovery": 1021811.0,
-      "activity": 360.83,
-      "hiring": 711.936,
-      "brief": 1584.671,
-      "dns": 8727.847,
-      "fetch": 24066.568,
-      "parse": 358.989
+      "discovery": 916486.0,
+      "activity": 490.302,
+      "hiring": 998.07,
+      "brief": 1550.778,
+      "dns": 10064.623,
+      "fetch": 22929.376,
+      "parse": 546.147
     },
     "nav_live_rejection_reasons": {
       "inactive": 0,
@@ -164,11 +164,1327 @@
     },
     "run_budget_seconds": 1500.0,
     "run_budget_source": "default",
-    "p50_ms": 807,
-    "p95_ms": 1585,
+    "discovery_priority": {
+      "enabled": true,
+      "switch": "SIGNALPOST_DISCOVERY_PRIORITY",
+      "policy": [
+        "registry_website_or_business_email",
+        "registered_employees_desc",
+        "latest_revenue_desc",
+        "input_order"
+      ],
+      "order": [
+        "935354293",
+        "985589003",
+        "888567232",
+        "982942942",
+        "982669251",
+        "930132764",
+        "977171962",
+        "914561302",
+        "999288448",
+        "914968283",
+        "896331922",
+        "988573949",
+        "999111173",
+        "933787141",
+        "927356783",
+        "887325022",
+        "958589174",
+        "991972889",
+        "986308970",
+        "922155399",
+        "926790137",
+        "960711033",
+        "916361750",
+        "924585463",
+        "931654004",
+        "931467425",
+        "916340257",
+        "928940837",
+        "935095190",
+        "997830792",
+        "998487099",
+        "925800023",
+        "926320459",
+        "936056210",
+        "995354314",
+        "924725834",
+        "926311735",
+        "917364907",
+        "989202723",
+        "822532152",
+        "988814415",
+        "932799650",
+        "988263486",
+        "816559472",
+        "919455144",
+        "930355496",
+        "935107989",
+        "916544472",
+        "934438450",
+        "936514545",
+        "920213561",
+        "935013623",
+        "933460371",
+        "834120852",
+        "977539366",
+        "990446539",
+        "988415677",
+        "993515159",
+        "890546242",
+        "899322932",
+        "921704593",
+        "925606235",
+        "891742622",
+        "913951867",
+        "928238407",
+        "946686166",
+        "924920963",
+        "922199477",
+        "928309371",
+        "927210657",
+        "980263681",
+        "929647785",
+        "935780462",
+        "992458062",
+        "991918019",
+        "935845432",
+        "827340162",
+        "941305989",
+        "928357007",
+        "983885748",
+        "817206662",
+        "991429999",
+        "928996239",
+        "929634691",
+        "930847097",
+        "989264087",
+        "934549392",
+        "933989208",
+        "916804261",
+        "930856916",
+        "916663242",
+        "923094377",
+        "815699912",
+        "987602945",
+        "929346769",
+        "912825124",
+        "932072602",
+        "923106308",
+        "936245064",
+        "914810795"
+      ],
+      "keys": {
+        "815699912": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 86,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -86
+          ]
+        },
+        "816559472": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 23,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -23
+          ]
+        },
+        "817206662": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 72,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -72
+          ]
+        },
+        "822532152": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 17,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -17
+          ]
+        },
+        "827340162": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 66,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -66
+          ]
+        },
+        "834120852": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 35,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -35
+          ]
+        },
+        "887325022": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 87,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -87
+          ]
+        },
+        "888567232": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 6,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -6
+          ]
+        },
+        "890546242": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 45,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -45
+          ]
+        },
+        "891742622": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 49,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -49
+          ]
+        },
+        "896331922": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 50,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -50
+          ]
+        },
+        "899322932": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 46,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -46
+          ]
+        },
+        "912825124": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 93,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -93
+          ]
+        },
+        "913951867": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 51,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -51
+          ]
+        },
+        "914561302": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 36,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -36
+          ]
+        },
+        "914810795": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 98,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -98
+          ]
+        },
+        "914968283": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 44,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -44
+          ]
+        },
+        "916340257": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 5,
+          "latest_revenue": null,
+          "input_index": 3,
+          "priority_key": [
+            0,
+            5.0,
+            -1.0,
+            -3
+          ]
+        },
+        "916361750": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 8,
+          "latest_revenue": null,
+          "input_index": 53,
+          "priority_key": [
+            0,
+            8.0,
+            -1.0,
+            -53
+          ]
+        },
+        "916544472": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 28,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -28
+          ]
+        },
+        "916663242": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 84,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -84
+          ]
+        },
+        "916804261": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 81,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -81
+          ]
+        },
+        "917364907": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 14,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -14
+          ]
+        },
+        "919455144": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 25,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -25
+          ]
+        },
+        "920213561": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 31,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -31
+          ]
+        },
+        "921704593": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 47,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -47
+          ]
+        },
+        "922155399": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 20,
+          "latest_revenue": null,
+          "input_index": 39,
+          "priority_key": [
+            0,
+            20.0,
+            -1.0,
+            -39
+          ]
+        },
+        "922199477": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 56,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -56
+          ]
+        },
+        "923094377": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 85,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -85
+          ]
+        },
+        "923106308": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 95,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -95
+          ]
+        },
+        "924585463": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 8,
+          "latest_revenue": null,
+          "input_index": 91,
+          "priority_key": [
+            0,
+            8.0,
+            -1.0,
+            -91
+          ]
+        },
+        "924725834": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 12,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -12
+          ]
+        },
+        "924920963": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 55,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -55
+          ]
+        },
+        "925606235": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 48,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -48
+          ]
+        },
+        "925800023": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 5,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -5
+          ]
+        },
+        "926311735": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 13,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -13
+          ]
+        },
+        "926320459": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 7,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -7
+          ]
+        },
+        "926790137": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 10,
+          "latest_revenue": null,
+          "input_index": 22,
+          "priority_key": [
+            0,
+            10.0,
+            -1.0,
+            -22
+          ]
+        },
+        "927210657": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 58,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -58
+          ]
+        },
+        "927356783": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 83,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -83
+          ]
+        },
+        "928238407": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 52,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -52
+          ]
+        },
+        "928309371": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 57,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -57
+          ]
+        },
+        "928357007": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 70,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -70
+          ]
+        },
+        "928940837": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 5,
+          "latest_revenue": null,
+          "input_index": 99,
+          "priority_key": [
+            0,
+            5.0,
+            -1.0,
+            -99
+          ]
+        },
+        "928996239": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 75,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -75
+          ]
+        },
+        "929346769": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 90,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -90
+          ]
+        },
+        "929634691": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 76,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -76
+          ]
+        },
+        "929647785": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 60,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -60
+          ]
+        },
+        "930132764": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 15,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -15
+          ]
+        },
+        "930355496": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 26,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -26
+          ]
+        },
+        "930847097": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 77,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -77
+          ]
+        },
+        "930856916": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 82,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -82
+          ]
+        },
+        "931467425": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 6,
+          "latest_revenue": null,
+          "input_index": 61,
+          "priority_key": [
+            0,
+            6.0,
+            -1.0,
+            -61
+          ]
+        },
+        "931654004": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 7,
+          "latest_revenue": null,
+          "input_index": 34,
+          "priority_key": [
+            0,
+            7.0,
+            -1.0,
+            -34
+          ]
+        },
+        "932072602": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 94,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -94
+          ]
+        },
+        "932799650": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 20,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -20
+          ]
+        },
+        "933460371": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 33,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -33
+          ]
+        },
+        "933787141": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 73,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -73
+          ]
+        },
+        "933989208": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 80,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -80
+          ]
+        },
+        "934438450": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 29,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -29
+          ]
+        },
+        "934549392": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 79,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -79
+          ]
+        },
+        "935013623": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 32,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -32
+          ]
+        },
+        "935095190": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 1,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -1
+          ]
+        },
+        "935107989": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 27,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -27
+          ]
+        },
+        "935354293": {
+          "registry_website_or_business_email": true,
+          "registered_employees": 28,
+          "latest_revenue": null,
+          "input_index": 43,
+          "priority_key": [
+            1,
+            28.0,
+            -1.0,
+            -43
+          ]
+        },
+        "935780462": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 62,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -62
+          ]
+        },
+        "935845432": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 65,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -65
+          ]
+        },
+        "936056210": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 10,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -10
+          ]
+        },
+        "936245064": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 96,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -96
+          ]
+        },
+        "936514545": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 30,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -30
+          ]
+        },
+        "941305989": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 67,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -67
+          ]
+        },
+        "946686166": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 54,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -54
+          ]
+        },
+        "958589174": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 89,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -89
+          ]
+        },
+        "960711033": {
+          "registry_website_or_business_email": false,
+          "registered_employees": 10,
+          "latest_revenue": null,
+          "input_index": 24,
+          "priority_key": [
+            0,
+            10.0,
+            -1.0,
+            -24
+          ]
+        },
+        "977171962": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 18,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -18
+          ]
+        },
+        "977539366": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 37,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -37
+          ]
+        },
+        "980263681": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 59,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -59
+          ]
+        },
+        "982669251": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 9,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -9
+          ]
+        },
+        "982942942": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 8,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -8
+          ]
+        },
+        "983885748": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 71,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -71
+          ]
+        },
+        "985589003": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 0,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            0
+          ]
+        },
+        "986308970": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 97,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -97
+          ]
+        },
+        "987602945": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 88,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -88
+          ]
+        },
+        "988263486": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 21,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -21
+          ]
+        },
+        "988415677": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 41,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -41
+          ]
+        },
+        "988573949": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 68,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -68
+          ]
+        },
+        "988814415": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 19,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -19
+          ]
+        },
+        "989202723": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 16,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -16
+          ]
+        },
+        "989264087": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 78,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -78
+          ]
+        },
+        "990446539": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 38,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -38
+          ]
+        },
+        "991429999": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 74,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -74
+          ]
+        },
+        "991918019": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 64,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -64
+          ]
+        },
+        "991972889": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 92,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -92
+          ]
+        },
+        "992458062": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 63,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -63
+          ]
+        },
+        "993515159": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 42,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -42
+          ]
+        },
+        "995354314": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 11,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -11
+          ]
+        },
+        "997830792": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 2,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -2
+          ]
+        },
+        "998487099": {
+          "registry_website_or_business_email": false,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 4,
+          "priority_key": [
+            0,
+            -1.0,
+            -1.0,
+            -4
+          ]
+        },
+        "999111173": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 69,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -69
+          ]
+        },
+        "999288448": {
+          "registry_website_or_business_email": true,
+          "registered_employees": null,
+          "latest_revenue": null,
+          "input_index": 40,
+          "priority_key": [
+            1,
+            -1.0,
+            -1.0,
+            -40
+          ]
+        }
+      }
+    },
+    "p50_ms": 845,
+    "p95_ms": 1603,
     "website_failure_counts": {},
+    "transient_retries": 8,
+    "dns_retries": 2,
     "failed_to_not_available_by_reason": {
-      "nxdomain": 126,
+      "nxdomain": 83,
       "insufficient_evidence": 2
     },
     "website_failure_rate": 0.0,
@@ -176,27 +1492,27 @@
     "processes": 8,
     "discovery_processes": 8,
     "workers": 16,
-    "wall_time_seconds": 185.804,
+    "wall_time_seconds": 166.974,
     "phase_timings_ms_average_per_company": {
-      "discovery": 10218.11,
-      "activity": 3.608,
-      "hiring": 7.119,
-      "brief": 15.847,
-      "dns": 87.278,
-      "fetch": 240.666,
-      "parse": 3.59
+      "discovery": 9164.86,
+      "activity": 4.903,
+      "hiring": 9.981,
+      "brief": 15.508,
+      "dns": 100.646,
+      "fetch": 229.294,
+      "parse": 5.461
     },
     "budget_phase_end": "open",
     "budget_thresholds": {
       "soft_fraction": 0.8,
       "hard_fraction": 0.95
     },
-    "max_rss_mb": 403.953,
-    "max_rss_self_mb": 228.078,
-    "max_rss_children_mb": 175.875,
+    "max_rss_mb": 1384.984,
+    "max_rss_self_mb": 836.984,
+    "max_rss_children_mb": 548.0,
     "max_rss": {
-      "self_mb": 228.078,
-      "children_mb": 175.875
+      "self_mb": 836.984,
+      "children_mb": 548.0
     },
     "website_candidate_sources": {
       "wikidata_p856": {
@@ -227,127 +1543,297 @@
         "fetch_errors": 0
       },
       "candidate_seed_file": {
-        "enabled": false,
-        "path": null,
-        "organisations": 0,
+        "enabled": true,
+        "default_enabled": true,
+        "default_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/data/website-candidate-seeds.json.gz",
+        "path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/data/website-candidate-seeds.json.gz",
+        "meta_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/data/website-candidate-seeds.meta.json",
+        "meta": {
+          "capped_domains": 366,
+          "domain_count": 84597,
+          "input_built_at": "2026-10-13T10:40:19Z",
+          "input_domain_count": 84968,
+          "input_sha256": "3dd56e4192354ba2eef3b33512737d3aecaa4054cf77862178c27c84bda130cf",
+          "license_file": "data/website-candidate-seeds.LICENSE.md",
+          "max_domains_per_organisation": 3,
+          "organisation_count": 76510,
+          "output_sha256": "6ffd83ac58f0075f61137d4bff785987c2ecf87f3f6c15f1cb7aeead296219c6",
+          "rejected_counts": {
+            "blocklisted_domain": 5
+          },
+          "schema": 1,
+          "source_counts": {
+            "commoncrawl": 9408,
+            "commoncrawl_domain": 30759,
+            "crawl_orgnr": 26520,
+            "crawl_phone_email": 16714,
+            "crawl_signals": 43696,
+            "nav": 736,
+            "osm_orgnr": 580,
+            "osm_phone": 785,
+            "overture_email": 1769,
+            "overture_phone": 11959,
+            "subunit": 5140,
+            "wikidata": 1018
+          }
+        },
+        "meta_error": null,
+        "input_sha256": "3dd56e4192354ba2eef3b33512737d3aecaa4054cf77862178c27c84bda130cf",
+        "output_sha256": "6ffd83ac58f0075f61137d4bff785987c2ecf87f3f6c15f1cb7aeead296219c6",
+        "input_built_at": "2026-10-13T10:40:19Z",
+        "source_counts": {
+          "commoncrawl": 9408,
+          "commoncrawl_domain": 30759,
+          "crawl_orgnr": 26520,
+          "crawl_phone_email": 16714,
+          "crawl_signals": 43696,
+          "nav": 736,
+          "osm_orgnr": 580,
+          "osm_phone": 785,
+          "overture_email": 1769,
+          "overture_phone": 11959,
+          "subunit": 5140,
+          "wikidata": 1018
+        },
+        "organisations": 76510,
         "rejected": 0,
         "requests": 0,
-        "candidates": 0,
-        "verified": 0,
-        "published": 0,
+        "candidates": 16,
+        "verified": 7,
+        "published": 1,
+        "seeds_consulted": 12,
+        "seeds_skipped_other_source_won": 7,
+        "seeds_published": 1,
+        "seed_re_evaluations": 3,
+        "seed_re_evaluation_published": 0,
+        "seed_fetch_errors": 0,
+        "seed_fetch_timeouts": 4,
+        "accepted_by_source": {
+          "commoncrawl": 1,
+          "commoncrawl_domain": 3,
+          "crawl_phone_email": 1,
+          "crawl_signals": 2,
+          "overture_website": 4
+        },
         "fetch_errors": 0,
         "error": null
+      },
+      "overture_seed_file": {
+        "enabled": true,
+        "report_enabled": true,
+        "default_enabled": true,
+        "default_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/data/overture-website-seeds.json.gz",
+        "path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/data/overture-website-seeds.json.gz",
+        "meta_path": "/Users/ayushpatel/Documents/GitHub/SignalPost-Agent/backend/data/overture-website-seeds.meta.json",
+        "meta": {
+          "active_registry_rows": 1164416,
+          "ambiguous_keys": 406,
+          "capped_domains": 0,
+          "domain_count": 53368,
+          "input": "data/overture-places-no.parquet",
+          "input_built_at": "2026-10-21.0",
+          "input_sha256": "9b00038580ce82b71dcaa825a62492f2d03bf07998acbba05c6a951d04b04dc0",
+          "license": "CDLA-Permissive-2.0",
+          "matched_keys": 53219,
+          "matched_registry_rows": 54040,
+          "max_domains_per_organisation": 3,
+          "organisation_count": 53219,
+          "output": "data/overture-website-seeds.json.gz",
+          "output_sha256": "585b5be3d136a0c81340cbec4607b90b3087cac16e956a4d2b1aebec5a440af8",
+          "place_keys": 204525,
+          "place_rows": 367545,
+          "place_rows_with_websites": 211032,
+          "registry_input": "data/brreg-enheter.csv",
+          "registry_input_sha256": "8483831efe73d873460e4c6765c98f46a1937a59b763c074ea32a6d2e657bc70",
+          "registry_rows": 1176725,
+          "rejected_place_rows": {
+            "invalid_name_or_postcode": 30412,
+            "no_usable_website": 126101
+          },
+          "release": "2026-10-21.0",
+          "schema": 1,
+          "source_counts": {
+            "overture_website": 53368
+          },
+          "unmatched_keys": 150900
+        },
+        "meta_error": null,
+        "input_sha256": "9b00038580ce82b71dcaa825a62492f2d03bf07998acbba05c6a951d04b04dc0",
+        "output_sha256": "585b5be3d136a0c81340cbec4607b90b3087cac16e956a4d2b1aebec5a440af8",
+        "input_built_at": "2026-10-21.0",
+        "source_counts": {
+          "overture_website": 53368
+        },
+        "organisations": 53219,
+        "rejected": 0,
+        "requests": 0,
+        "candidates": 53368,
+        "verified": 4,
+        "published": 0,
+        "seeds_consulted": 5,
+        "seeds_skipped_other_source_won": 0,
+        "seeds_published": 1,
+        "seed_re_evaluations": 0,
+        "seed_re_evaluation_published": 0,
+        "seed_fetch_errors": 0,
+        "seed_fetch_timeouts": 0,
+        "accepted_by_source": {
+          "overture_website": 4
+        },
+        "fetch_errors": 0,
+        "error": null,
+        "switch": "SIGNALPOST_OVERTURE_SEEDS"
       }
     },
     "discovery": {
       "mode": "g4",
       "second_chance": {
-        "attempted": 54,
+        "enabled": true,
+        "delay_seconds": 0.25,
+        "attempted": 8,
+        "transient_retries": 8,
+        "dns_retries": 2,
         "recovered": 0,
         "recovered_published": 0,
         "failure_kind_counts": {
-          "connect": 36,
-          "resolution": 2,
-          "timeout": 12
+          "connect": 3,
+          "http_5xx": 0,
+          "nxdomain": 2,
+          "timeout": 3
         },
         "selected_by_reason": {
-          "strong_source": 8,
-          "timeout_connect": 36,
-          "reresolved_host": 10
+          "registry_declared": 6,
+          "seed": 2,
+          "wikidata_cache": 0
         },
         "cap_hit": false,
         "skipped": 0,
-        "elapsed_seconds": 89.615
+        "elapsed_seconds": 39.101
       },
       "processes": 8,
       "workers": 16,
       "discovery_processes": 8,
       "companies": 100,
       "timeouts": 0,
-      "total_runtime_seconds": 185.804,
-      "seconds_per_company": 6.635,
+      "total_runtime_seconds": 166.974,
+      "seconds_per_company": 8.486,
       "per_company_seconds": {
-        "count": 154,
-        "p50": 5.231,
-        "p90": 12.298
+        "count": 108,
+        "p50": 5.426,
+        "p90": 20.134
       },
-      "seconds_per_company_p50": 5.231,
-      "seconds_per_company_p90": 12.298,
+      "seconds_per_company_p50": 5.426,
+      "seconds_per_company_p90": 20.134,
       "limits": {
         "name_derived_timeout_seconds": 10.0,
         "name_derived_total_seconds": 9.0,
         "registry_tier_timeout_seconds": 15.0,
-        "registry_tier_total_seconds": 25.0
+        "registry_tier_total_seconds": 25.0,
+        "seed_candidate_limit": 2,
+        "seed_candidate_timeout_seconds": 10.0,
+        "seed_candidate_total_seconds": 9.0,
+        "seed_reevaluation_timeout_seconds": 10.0,
+        "seed_reevaluation_total_seconds": 9.0,
+        "strong_seed_secondary_pages": 3,
+        "weak_seed_secondary_pages": 0,
+        "transient_retry_delay_seconds": 0.25
+      },
+      "transient_retry": {
+        "enabled": true,
+        "attempted": 8,
+        "retries": 8,
+        "dns_retries": 2,
+        "failure_kind_counts": {
+          "connect": 3,
+          "http_5xx": 0,
+          "nxdomain": 2,
+          "timeout": 3
+        }
       },
       "g4_name_postcode": {
         "enabled": true,
         "would_publish": 4,
-        "audit_path": "out/g4-name-postcode-audit.jsonl"
+        "audit_path": "out/s64-smoke100/g4-name-postcode-audit.jsonl"
       },
       "g4_registry_floor": {
         "enabled": true,
         "would_publish": 3,
-        "audit_path": "out/g4-registry-floor-audit.jsonl"
+        "audit_path": "out/s64-smoke100/g4-registry-floor-audit.jsonl"
       },
       "g4_related_demoted_audit": {
-        "rows": 0,
-        "audit_path": "out/g4-related-demoted-audit.jsonl"
+        "rows": 3,
+        "audit_path": "out/s64-smoke100/g4-related-demoted-audit.jsonl"
       },
       "g4_name_variants": {
         "enabled": false
       },
-      "name_derived_homepage_only": 209,
-      "enrichment_attempted": 5,
-      "enrichment_failed": 2,
+      "name_derived_homepage_only": 103,
+      "enrichment_attempted": 6,
+      "enrichment_failed": 1,
+      "seeds_consulted": 12,
+      "seeds_skipped_other_source_won": 7,
+      "seeds_published": 1,
+      "seed_re_evaluations": 3,
+      "seed_re_evaluation_published": 0,
+      "seed_fetch_errors": 0,
+      "seed_fetch_timeouts": 4,
       "failed_to_not_available_by_reason": {
-        "nxdomain": 126,
+        "nxdomain": 83,
         "insufficient_evidence": 2
       },
       "mean_requests_per_candidate_by_source": {
-        "name_derived_distinctive_com": 3.143,
-        "name_derived_no": 2.661,
-        "registry_email_domain": 5.778,
-        "registry_website": 5.571,
-        "subunit_website_or_email_domain": 5.0
+        "candidate_seed_file": 0.833,
+        "name_derived_distinctive_com": 3.222,
+        "name_derived_no": 2.565,
+        "registry_email_domain": 5.4,
+        "registry_website": 4.6,
+        "subunit_website_or_email_domain": 5.5
       },
       "requests_by_source": {
-        "name_derived_no": 463,
-        "registry_email_domain": 156,
-        "name_derived_distinctive_com": 110,
-        "registry_website": 39,
-        "subunit_website_or_email_domain": 15
+        "registry_email_domain": 108,
+        "name_derived_no": 218,
+        "registry_website": 23,
+        "name_derived_distinctive_com": 58,
+        "candidate_seed_file": 10,
+        "subunit_website_or_email_domain": 11
       },
       "candidate_counts_by_source": {
-        "name_derived_no": 174,
-        "registry_email_domain": 27,
-        "name_derived_distinctive_com": 35,
-        "registry_website": 7,
-        "subunit_website_or_email_domain": 3
+        "registry_email_domain": 20,
+        "name_derived_no": 85,
+        "registry_website": 5,
+        "name_derived_distinctive_com": 18,
+        "candidate_seed_file": 12,
+        "subunit_website_or_email_domain": 2
       },
       "run_budget_seconds": 1500.0,
       "run_budget_source": "default",
       "domain_conflicts": 0,
       "shared_registry_declared_domains": 0,
       "source_yield": {
+        "candidate_seed_file": {
+          "candidates": 16,
+          "verified": 7,
+          "published": 1
+        },
         "name_derived_distinctive_com": {
-          "candidates": 57,
-          "verified": 14,
-          "published": 0
+          "candidates": 50,
+          "verified": 12,
+          "published": 1
         },
         "name_derived_no": {
-          "candidates": 486,
-          "verified": 79,
+          "candidates": 453,
+          "verified": 63,
           "published": 5
         },
         "registry_email_domain": {
-          "candidates": 17,
-          "verified": 13,
-          "published": 2
+          "candidates": 16,
+          "verified": 12,
+          "published": 1
         },
         "registry_website": {
-          "candidates": 7,
-          "verified": 6,
-          "published": 4
+          "candidates": 6,
+          "verified": 4,
+          "published": 3
         },
         "subunit_website_or_email_domain": {
           "candidates": 3,
@@ -358,22 +1844,27 @@
       "nav": {
         "path": "data/nav-employer-index.jsonl",
         "complete": true,
-        "built_at": "2026-10-25T07:46:29.657313Z",
+        "built_at": "2026-11-13T13:29:38.802879Z",
         "age_days": 0.001,
         "freshness_warning": null,
         "stale": false
       }
     },
     "third_party_news": {
-      "enabled": false,
-      "companies": 0,
-      "items": 0,
-      "requests": 0,
-      "bytes": 0,
-      "candidates": 0,
-      "verified": 0,
-      "published": 0,
+      "enabled": true,
+      "companies": 3,
+      "items": 8,
+      "requests": 164,
+      "bytes": 523725,
+      "candidates": 8,
+      "verified": 8,
+      "published": 8,
       "source_yield": {
+        "bing_news_rss": {
+          "candidates": 8,
+          "verified": 8,
+          "published": 8
+        },
         "gdelt_news": {
           "candidates": 0,
           "verified": 0,
@@ -385,42 +1876,383 @@
           "published": 0
         }
       },
-      "rejection_reasons": {},
-      "companies_skipped_or_incomplete": 0
+      "rejection_reasons": {
+        "feed_identity_gate": 296,
+        "skipped_circuit_open": 76,
+        "skipped_deadline": 9
+      },
+      "companies_skipped_or_incomplete": [
+        {
+          "organisation_number": "816559472",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "822532152",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "827340162",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "834120852",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "887325022",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "890546242",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "891742622",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "899322932",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "912825124",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "913951867",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "914561302",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "916340257",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "916361750",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "916544472",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "916663242",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "917364907",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "920213561",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "921704593",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "922155399",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "922199477",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "923106308",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "924585463",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "924725834",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "924920963",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "925606235",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "925800023",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "926320459",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "926790137",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "927210657",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "928357007",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "928996239",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "929346769",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "929634691",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "929647785",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "930132764",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "930355496",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "930847097",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "930856916",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "931467425",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "931654004",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "932072602",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "932799650",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "933460371",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "933989208",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "934438450",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "934549392",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "935013623",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "935095190",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "935107989",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "935780462",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "935845432",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "936056210",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "936245064",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "936514545",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "941305989",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "946686166",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "958589174",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "960711033",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "977539366",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "980263681",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "982942942",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "983885748",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "985589003",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "986308970",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "988263486",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "988415677",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "988573949",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "988814415",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "989202723",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "989264087",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "990446539",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "991429999",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "991972889",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "995354314",
+          "reason": "bing_news_rss:skipped_deadline;gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "997830792",
+          "reason": "gdelt_news:skipped_circuit_open"
+        },
+        {
+          "organisation_number": "998487099",
+          "reason": "gdelt_news:skipped_circuit_open"
+        }
+      ],
+      "companies_skipped_or_incomplete_count": 76,
+      "circuit_breaker": {
+        "bing_news_rss": {
+          "open": false,
+          "opened_at_company": null,
+          "errors_by_kind": {
+            "timeout": 3
+          },
+          "requests": 74,
+          "skipped_deadline": 9,
+          "skipped_circuit_open": 0
+        },
+        "gdelt_news": {
+          "open": true,
+          "opened_at_company": "888567232",
+          "errors_by_kind": {
+            "timeout": 7
+          },
+          "requests": 7,
+          "skipped_deadline": 0,
+          "skipped_circuit_open": 76
+        },
+        "google_news_rss": {
+          "open": false,
+          "opened_at_company": null,
+          "errors_by_kind": {},
+          "requests": 83,
+          "skipped_deadline": 0,
+          "skipped_circuit_open": 0
+        }
+      }
     },
     "company_site_egress_breaker": {
       "threshold": 30,
       "breaker_tripped": false,
-      "attempts": 251,
-      "successes": 196,
-      "connection_failures": 44,
-      "non_connection_failures": 11,
+      "attempts": 148,
+      "successes": 113,
+      "connection_failures": 29,
+      "non_connection_failures": 6,
       "errors": [
         {
           "kind": "blocked",
-          "count": 7
+          "count": 2
         },
         {
           "kind": "connect",
-          "count": 19
+          "count": 11
         },
         {
           "kind": "http",
           "count": 4
         },
         {
-          "kind": "resolution",
-          "count": 2
-        },
-        {
           "kind": "timeout",
-          "count": 23
+          "count": 18
         }
       ]
-    }
+    },
+    "empty_available_guard": {
+      "enabled": true,
+      "rows_rewritten": 0
+    },
+    "empty_available_guard_rows": 0
   },
   "failed_to_not_available_by_reason": {
-    "nxdomain": 126,
+    "nxdomain": 83,
     "insufficient_evidence": 2
   },
   "validation": {
@@ -434,7 +2266,8 @@
       "contract_blocks_valid": true
     },
     "invalid_states": [],
-    "contract_errors": []
+    "contract_errors": [],
+    "empty_available_guard_rows": 0
   },
   "first_run": true,
   "changes": 0,
@@ -511,112 +2344,152 @@
   "discovery": {
     "mode": "g4",
     "second_chance": {
-      "attempted": 54,
+      "enabled": true,
+      "delay_seconds": 0.25,
+      "attempted": 8,
+      "transient_retries": 8,
+      "dns_retries": 2,
       "recovered": 0,
       "recovered_published": 0,
       "failure_kind_counts": {
-        "connect": 36,
-        "resolution": 2,
-        "timeout": 12
+        "connect": 3,
+        "http_5xx": 0,
+        "nxdomain": 2,
+        "timeout": 3
       },
       "selected_by_reason": {
-        "strong_source": 8,
-        "timeout_connect": 36,
-        "reresolved_host": 10
+        "registry_declared": 6,
+        "seed": 2,
+        "wikidata_cache": 0
       },
       "cap_hit": false,
       "skipped": 0,
-      "elapsed_seconds": 89.615
+      "elapsed_seconds": 39.101
     },
     "processes": 8,
     "workers": 16,
     "discovery_processes": 8,
     "companies": 100,
     "timeouts": 0,
-    "total_runtime_seconds": 185.804,
-    "seconds_per_company": 6.635,
+    "total_runtime_seconds": 166.974,
+    "seconds_per_company": 8.486,
     "per_company_seconds": {
-      "count": 154,
-      "p50": 5.231,
-      "p90": 12.298
+      "count": 108,
+      "p50": 5.426,
+      "p90": 20.134
     },
-    "seconds_per_company_p50": 5.231,
-    "seconds_per_company_p90": 12.298,
+    "seconds_per_company_p50": 5.426,
+    "seconds_per_company_p90": 20.134,
     "limits": {
       "name_derived_timeout_seconds": 10.0,
       "name_derived_total_seconds": 9.0,
       "registry_tier_timeout_seconds": 15.0,
-      "registry_tier_total_seconds": 25.0
+      "registry_tier_total_seconds": 25.0,
+      "seed_candidate_limit": 2,
+      "seed_candidate_timeout_seconds": 10.0,
+      "seed_candidate_total_seconds": 9.0,
+      "seed_reevaluation_timeout_seconds": 10.0,
+      "seed_reevaluation_total_seconds": 9.0,
+      "strong_seed_secondary_pages": 3,
+      "weak_seed_secondary_pages": 0,
+      "transient_retry_delay_seconds": 0.25
+    },
+    "transient_retry": {
+      "enabled": true,
+      "attempted": 8,
+      "retries": 8,
+      "dns_retries": 2,
+      "failure_kind_counts": {
+        "connect": 3,
+        "http_5xx": 0,
+        "nxdomain": 2,
+        "timeout": 3
+      }
     },
     "g4_name_postcode": {
       "enabled": true,
       "would_publish": 4,
-      "audit_path": "out/g4-name-postcode-audit.jsonl"
+      "audit_path": "out/s64-smoke100/g4-name-postcode-audit.jsonl"
     },
     "g4_registry_floor": {
       "enabled": true,
       "would_publish": 3,
-      "audit_path": "out/g4-registry-floor-audit.jsonl"
+      "audit_path": "out/s64-smoke100/g4-registry-floor-audit.jsonl"
     },
     "g4_related_demoted_audit": {
-      "rows": 0,
-      "audit_path": "out/g4-related-demoted-audit.jsonl"
+      "rows": 3,
+      "audit_path": "out/s64-smoke100/g4-related-demoted-audit.jsonl"
     },
     "g4_name_variants": {
       "enabled": false
     },
-    "name_derived_homepage_only": 209,
-    "enrichment_attempted": 5,
-    "enrichment_failed": 2,
+    "name_derived_homepage_only": 103,
+    "enrichment_attempted": 6,
+    "enrichment_failed": 1,
+    "seeds_consulted": 12,
+    "seeds_skipped_other_source_won": 7,
+    "seeds_published": 1,
+    "seed_re_evaluations": 3,
+    "seed_re_evaluation_published": 0,
+    "seed_fetch_errors": 0,
+    "seed_fetch_timeouts": 4,
     "failed_to_not_available_by_reason": {
-      "nxdomain": 126,
+      "nxdomain": 83,
       "insufficient_evidence": 2
     },
     "mean_requests_per_candidate_by_source": {
-      "name_derived_distinctive_com": 3.143,
-      "name_derived_no": 2.661,
-      "registry_email_domain": 5.778,
-      "registry_website": 5.571,
-      "subunit_website_or_email_domain": 5.0
+      "candidate_seed_file": 0.833,
+      "name_derived_distinctive_com": 3.222,
+      "name_derived_no": 2.565,
+      "registry_email_domain": 5.4,
+      "registry_website": 4.6,
+      "subunit_website_or_email_domain": 5.5
     },
     "requests_by_source": {
-      "name_derived_no": 463,
-      "registry_email_domain": 156,
-      "name_derived_distinctive_com": 110,
-      "registry_website": 39,
-      "subunit_website_or_email_domain": 15
+      "registry_email_domain": 108,
+      "name_derived_no": 218,
+      "registry_website": 23,
+      "name_derived_distinctive_com": 58,
+      "candidate_seed_file": 10,
+      "subunit_website_or_email_domain": 11
     },
     "candidate_counts_by_source": {
-      "name_derived_no": 174,
-      "registry_email_domain": 27,
-      "name_derived_distinctive_com": 35,
-      "registry_website": 7,
-      "subunit_website_or_email_domain": 3
+      "registry_email_domain": 20,
+      "name_derived_no": 85,
+      "registry_website": 5,
+      "name_derived_distinctive_com": 18,
+      "candidate_seed_file": 12,
+      "subunit_website_or_email_domain": 2
     },
     "run_budget_seconds": 1500.0,
     "run_budget_source": "default",
     "domain_conflicts": 0,
     "shared_registry_declared_domains": 0,
     "source_yield": {
+      "candidate_seed_file": {
+        "candidates": 16,
+        "verified": 7,
+        "published": 1
+      },
       "name_derived_distinctive_com": {
-        "candidates": 57,
-        "verified": 14,
-        "published": 0
+        "candidates": 50,
+        "verified": 12,
+        "published": 1
       },
       "name_derived_no": {
-        "candidates": 486,
-        "verified": 79,
+        "candidates": 453,
+        "verified": 63,
         "published": 5
       },
       "registry_email_domain": {
-        "candidates": 17,
-        "verified": 13,
-        "published": 2
+        "candidates": 16,
+        "verified": 12,
+        "published": 1
       },
       "registry_website": {
-        "candidates": 7,
-        "verified": 6,
-        "published": 4
+        "candidates": 6,
+        "verified": 4,
+        "published": 3
       },
       "subunit_website_or_email_domain": {
         "candidates": 3,
@@ -627,11 +2500,1325 @@
     "nav": {
       "path": "data/nav-employer-index.jsonl",
       "complete": true,
-      "built_at": "2026-10-25T07:46:29.657313Z",
+      "built_at": "2026-11-13T13:29:38.802879Z",
       "age_days": 0.001,
       "freshness_warning": null,
       "stale": false
     }
   },
-  "registry_live_failures": []
+  "registry_live_failures": [],
+  "discovery_priority": {
+    "enabled": true,
+    "switch": "SIGNALPOST_DISCOVERY_PRIORITY",
+    "policy": [
+      "registry_website_or_business_email",
+      "registered_employees_desc",
+      "latest_revenue_desc",
+      "input_order"
+    ],
+    "order": [
+      "935354293",
+      "985589003",
+      "888567232",
+      "982942942",
+      "982669251",
+      "930132764",
+      "977171962",
+      "914561302",
+      "999288448",
+      "914968283",
+      "896331922",
+      "988573949",
+      "999111173",
+      "933787141",
+      "927356783",
+      "887325022",
+      "958589174",
+      "991972889",
+      "986308970",
+      "922155399",
+      "926790137",
+      "960711033",
+      "916361750",
+      "924585463",
+      "931654004",
+      "931467425",
+      "916340257",
+      "928940837",
+      "935095190",
+      "997830792",
+      "998487099",
+      "925800023",
+      "926320459",
+      "936056210",
+      "995354314",
+      "924725834",
+      "926311735",
+      "917364907",
+      "989202723",
+      "822532152",
+      "988814415",
+      "932799650",
+      "988263486",
+      "816559472",
+      "919455144",
+      "930355496",
+      "935107989",
+      "916544472",
+      "934438450",
+      "936514545",
+      "920213561",
+      "935013623",
+      "933460371",
+      "834120852",
+      "977539366",
+      "990446539",
+      "988415677",
+      "993515159",
+      "890546242",
+      "899322932",
+      "921704593",
+      "925606235",
+      "891742622",
+      "913951867",
+      "928238407",
+      "946686166",
+      "924920963",
+      "922199477",
+      "928309371",
+      "927210657",
+      "980263681",
+      "929647785",
+      "935780462",
+      "992458062",
+      "991918019",
+      "935845432",
+      "827340162",
+      "941305989",
+      "928357007",
+      "983885748",
+      "817206662",
+      "991429999",
+      "928996239",
+      "929634691",
+      "930847097",
+      "989264087",
+      "934549392",
+      "933989208",
+      "916804261",
+      "930856916",
+      "916663242",
+      "923094377",
+      "815699912",
+      "987602945",
+      "929346769",
+      "912825124",
+      "932072602",
+      "923106308",
+      "936245064",
+      "914810795"
+    ],
+    "keys": {
+      "815699912": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 86,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -86
+        ]
+      },
+      "816559472": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 23,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -23
+        ]
+      },
+      "817206662": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 72,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -72
+        ]
+      },
+      "822532152": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 17,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -17
+        ]
+      },
+      "827340162": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 66,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -66
+        ]
+      },
+      "834120852": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 35,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -35
+        ]
+      },
+      "887325022": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 87,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -87
+        ]
+      },
+      "888567232": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 6,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -6
+        ]
+      },
+      "890546242": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 45,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -45
+        ]
+      },
+      "891742622": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 49,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -49
+        ]
+      },
+      "896331922": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 50,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -50
+        ]
+      },
+      "899322932": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 46,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -46
+        ]
+      },
+      "912825124": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 93,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -93
+        ]
+      },
+      "913951867": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 51,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -51
+        ]
+      },
+      "914561302": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 36,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -36
+        ]
+      },
+      "914810795": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 98,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -98
+        ]
+      },
+      "914968283": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 44,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -44
+        ]
+      },
+      "916340257": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 5,
+        "latest_revenue": null,
+        "input_index": 3,
+        "priority_key": [
+          0,
+          5.0,
+          -1.0,
+          -3
+        ]
+      },
+      "916361750": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 8,
+        "latest_revenue": null,
+        "input_index": 53,
+        "priority_key": [
+          0,
+          8.0,
+          -1.0,
+          -53
+        ]
+      },
+      "916544472": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 28,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -28
+        ]
+      },
+      "916663242": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 84,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -84
+        ]
+      },
+      "916804261": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 81,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -81
+        ]
+      },
+      "917364907": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 14,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -14
+        ]
+      },
+      "919455144": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 25,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -25
+        ]
+      },
+      "920213561": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 31,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -31
+        ]
+      },
+      "921704593": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 47,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -47
+        ]
+      },
+      "922155399": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 20,
+        "latest_revenue": null,
+        "input_index": 39,
+        "priority_key": [
+          0,
+          20.0,
+          -1.0,
+          -39
+        ]
+      },
+      "922199477": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 56,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -56
+        ]
+      },
+      "923094377": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 85,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -85
+        ]
+      },
+      "923106308": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 95,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -95
+        ]
+      },
+      "924585463": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 8,
+        "latest_revenue": null,
+        "input_index": 91,
+        "priority_key": [
+          0,
+          8.0,
+          -1.0,
+          -91
+        ]
+      },
+      "924725834": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 12,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -12
+        ]
+      },
+      "924920963": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 55,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -55
+        ]
+      },
+      "925606235": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 48,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -48
+        ]
+      },
+      "925800023": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 5,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -5
+        ]
+      },
+      "926311735": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 13,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -13
+        ]
+      },
+      "926320459": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 7,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -7
+        ]
+      },
+      "926790137": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 10,
+        "latest_revenue": null,
+        "input_index": 22,
+        "priority_key": [
+          0,
+          10.0,
+          -1.0,
+          -22
+        ]
+      },
+      "927210657": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 58,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -58
+        ]
+      },
+      "927356783": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 83,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -83
+        ]
+      },
+      "928238407": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 52,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -52
+        ]
+      },
+      "928309371": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 57,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -57
+        ]
+      },
+      "928357007": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 70,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -70
+        ]
+      },
+      "928940837": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 5,
+        "latest_revenue": null,
+        "input_index": 99,
+        "priority_key": [
+          0,
+          5.0,
+          -1.0,
+          -99
+        ]
+      },
+      "928996239": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 75,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -75
+        ]
+      },
+      "929346769": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 90,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -90
+        ]
+      },
+      "929634691": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 76,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -76
+        ]
+      },
+      "929647785": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 60,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -60
+        ]
+      },
+      "930132764": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 15,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -15
+        ]
+      },
+      "930355496": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 26,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -26
+        ]
+      },
+      "930847097": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 77,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -77
+        ]
+      },
+      "930856916": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 82,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -82
+        ]
+      },
+      "931467425": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 6,
+        "latest_revenue": null,
+        "input_index": 61,
+        "priority_key": [
+          0,
+          6.0,
+          -1.0,
+          -61
+        ]
+      },
+      "931654004": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 7,
+        "latest_revenue": null,
+        "input_index": 34,
+        "priority_key": [
+          0,
+          7.0,
+          -1.0,
+          -34
+        ]
+      },
+      "932072602": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 94,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -94
+        ]
+      },
+      "932799650": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 20,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -20
+        ]
+      },
+      "933460371": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 33,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -33
+        ]
+      },
+      "933787141": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 73,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -73
+        ]
+      },
+      "933989208": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 80,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -80
+        ]
+      },
+      "934438450": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 29,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -29
+        ]
+      },
+      "934549392": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 79,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -79
+        ]
+      },
+      "935013623": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 32,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -32
+        ]
+      },
+      "935095190": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 1,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -1
+        ]
+      },
+      "935107989": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 27,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -27
+        ]
+      },
+      "935354293": {
+        "registry_website_or_business_email": true,
+        "registered_employees": 28,
+        "latest_revenue": null,
+        "input_index": 43,
+        "priority_key": [
+          1,
+          28.0,
+          -1.0,
+          -43
+        ]
+      },
+      "935780462": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 62,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -62
+        ]
+      },
+      "935845432": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 65,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -65
+        ]
+      },
+      "936056210": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 10,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -10
+        ]
+      },
+      "936245064": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 96,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -96
+        ]
+      },
+      "936514545": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 30,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -30
+        ]
+      },
+      "941305989": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 67,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -67
+        ]
+      },
+      "946686166": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 54,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -54
+        ]
+      },
+      "958589174": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 89,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -89
+        ]
+      },
+      "960711033": {
+        "registry_website_or_business_email": false,
+        "registered_employees": 10,
+        "latest_revenue": null,
+        "input_index": 24,
+        "priority_key": [
+          0,
+          10.0,
+          -1.0,
+          -24
+        ]
+      },
+      "977171962": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 18,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -18
+        ]
+      },
+      "977539366": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 37,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -37
+        ]
+      },
+      "980263681": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 59,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -59
+        ]
+      },
+      "982669251": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 9,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -9
+        ]
+      },
+      "982942942": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 8,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -8
+        ]
+      },
+      "983885748": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 71,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -71
+        ]
+      },
+      "985589003": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 0,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          0
+        ]
+      },
+      "986308970": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 97,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -97
+        ]
+      },
+      "987602945": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 88,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -88
+        ]
+      },
+      "988263486": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 21,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -21
+        ]
+      },
+      "988415677": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 41,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -41
+        ]
+      },
+      "988573949": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 68,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -68
+        ]
+      },
+      "988814415": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 19,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -19
+        ]
+      },
+      "989202723": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 16,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -16
+        ]
+      },
+      "989264087": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 78,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -78
+        ]
+      },
+      "990446539": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 38,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -38
+        ]
+      },
+      "991429999": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 74,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -74
+        ]
+      },
+      "991918019": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 64,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -64
+        ]
+      },
+      "991972889": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 92,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -92
+        ]
+      },
+      "992458062": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 63,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -63
+        ]
+      },
+      "993515159": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 42,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -42
+        ]
+      },
+      "995354314": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 11,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -11
+        ]
+      },
+      "997830792": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 2,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -2
+        ]
+      },
+      "998487099": {
+        "registry_website_or_business_email": false,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 4,
+        "priority_key": [
+          0,
+          -1.0,
+          -1.0,
+          -4
+        ]
+      },
+      "999111173": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 69,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -69
+        ]
+      },
+      "999288448": {
+        "registry_website_or_business_email": true,
+        "registered_employees": null,
+        "latest_revenue": null,
+        "input_index": 40,
+        "priority_key": [
+          1,
+          -1.0,
+          -1.0,
+          -40
+        ]
+      }
+    }
+  }
 }

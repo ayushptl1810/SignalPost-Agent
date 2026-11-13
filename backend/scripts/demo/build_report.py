@@ -23,6 +23,9 @@ _MAX_DICT_ITEMS = 40
 _MAX_TEXT = 1600
 
 
+FOUND_ONLINE_FIELDS = ("official_website", "social_profile", "hiring_signal", "dated_news", "dated_activity")
+
+
 def _rows(path: str | Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
@@ -227,6 +230,28 @@ def _payload_iter(rows: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
                 "effective_at": _compact(item.get("effective_at")),
             })
         brief = _claim_value(claims, "company_brief")
+        evidence_urls = {item.get("id"): item.get("source_url") for item in source_evidence if isinstance(item, dict)}
+        synthesis = row.get("synthesis") if isinstance(row.get("synthesis"), dict) else {}
+        summary = [
+            {"text": str(sentence.get("statement") or ""), "source_url": sentence.get("source_url")}
+            for sentence in synthesis.get("sentences") or []
+            if isinstance(sentence, dict) and sentence.get("statement")
+        ]
+        # S61: claims{} keeps one row per field; scored families repeat, so keep every item for the user.
+        found_online: dict[str, list[dict[str, Any]]] = {}
+        for item in source_claims:
+            if not isinstance(item, dict) or item.get("availability") != "available":
+                continue
+            field = str(item.get("field") or "")
+            if field not in FOUND_ONLINE_FIELDS or item.get("value") in (None, "", [], {}):
+                continue
+            details = item.get("value_details") if isinstance(item.get("value_details"), dict) else {}
+            refs = [ref for ref in item.get("evidence_ids") or [] if evidence_urls.get(ref)]
+            found_online.setdefault(field, []).append({
+                "value": str(item.get("value")),
+                "url": details.get("url") or (refs and evidence_urls.get(refs[0])) or None,
+                "source_url": evidence_urls.get(refs[0]) if refs else None,
+            })
         areas = brief.get("areas") if isinstance(brief, dict) else {}
         if not isinstance(areas, dict):
             areas = {}
@@ -242,12 +267,15 @@ def _payload_iter(rows: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
             "employees": profile.get("employees") if profile.get("employees") is not None else raw.get("antallAnsatte"),
             "claims": claims,
             "evidence": evidence,
+            "summary": summary,
+            "found_online": found_online,
             "areas": _compact(areas),
             "unknown_areas": list(row.get("unknown_areas") or (brief.get("unknowns") if isinstance(brief, dict) else []) or [field for field, claim in claims.items() if claim.get("availability") not in {"available", "not_applicable"}]),
             "financial_year": _financial_year(claims),
             "financial_period": _compact((financials or {}).get("period")) if isinstance(financials, dict) else None,
-            "hiring_count": _posting_count(hiring_value),
-            "news_count": len((activity_value or {}).get("items") or []) if isinstance(activity_value, dict) else 0,
+            # Hybrid envelopes repeat hiring_signal/dated_news claims instead of one hiring/public_activity claim.
+            "hiring_count": max(_posting_count(hiring_value), len(found_online.get("hiring_signal", []))),
+            "news_count": max(len((activity_value or {}).get("items") or []) if isinstance(activity_value, dict) else 0, len(found_online.get("dated_news", []))),
         }
 
 
@@ -258,7 +286,9 @@ def _payload(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _payload_json(rows: Iterable[dict[str, Any]]) -> str:
     """Serialize compact viewer rows incrementally rather than retaining a list."""
-    output = io.StringIO("[")
+    # StringIO(initial) starts writing at position 0 and would overwrite "[".
+    output = io.StringIO()
+    output.write("[")
     first = True
     for item in _payload_iter(rows):
         if not first:
@@ -290,7 +320,7 @@ button { min-height:38px; border:1px solid #7d8a96; border-radius:7px; padding:7
 .layout { display:grid; grid-template-columns:minmax(250px,340px) minmax(0,1fr); gap:18px; align-items:start; }.layout,.panel,.company-view { min-width:0; }.panel { border:1px solid var(--line); border-radius:10px; background:#fff; overflow:hidden; }.panel-title { padding:12px 14px; background:var(--soft); border-bottom:1px solid var(--line); font-weight:750; }
 #company-list { max-height:calc(100vh - 250px); overflow:auto; }.company-row { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--line); border-radius:0; padding:12px 14px; }.company-row[aria-current=true] { background:#e0f2fe; border-left:4px solid var(--accent); padding-left:10px; }.company-name { font-weight:700; display:block; }.company-meta,.muted { color:var(--muted); font-size:.88rem; }.count { float:right; border-radius:999px; background:#dbeafe; color:#0c4a6e; padding:2px 8px; font-size:.78rem; }
 .pager { display:flex; gap:8px; align-items:center; padding:10px 12px; border-top:1px solid var(--line); }.pager button { min-height:32px; }.pager span { flex:1; text-align:center; color:var(--muted); font-size:.84rem; }
-.company-head { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }.company-head h2 { margin:0 0 4px; font-size:1.4rem; }.company-head p { margin:0; color:var(--muted); }.unknown { margin:14px 0; padding:10px 12px; background:#fff7ed; border:1px solid #fed7aa; border-radius:7px; }.unknown strong { color:#9a3412; }
+.company-head { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }.company-head h2 { margin:0 0 4px; font-size:1.4rem; }.company-head p { margin:0; color:var(--muted); }.summary-box,.found-box { margin:14px 0; padding:12px 14px; background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; }.summary-box h3,.found-box h3 { margin:0 0 8px; }.summary-box p { margin:6px 0; }.summary-box a,.found-box a { color:var(--accent); font-size:.85em; overflow-wrap:anywhere; }.found-box ul { margin:4px 0 10px; padding-left:20px; }.found-box li { margin:3px 0; overflow-wrap:anywhere; }.found-box h4 { margin:8px 0 2px; font-size:.95rem; }.unknown { margin:14px 0; padding:10px 12px; background:#fff7ed; border:1px solid #fed7aa; border-radius:7px; }.unknown strong { color:#9a3412; }
 .areas { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin-top:14px; }.area { border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }.area h3 { margin:0 0 8px; font-size:1rem; }.state { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:.73rem; font-weight:700; background:#e5e7eb; color:#374151; }.state.available { background:#dcfce7; color:var(--good); }.state.ambiguous { background:#fef3c7; color:var(--warn); }.state.not_available,.state.not_checked { background:#f3f4f6; color:#4b5563; }
 .area-part { padding:7px 0; border-top:1px solid #edf0f2; }.area-part:first-of-type { border-top:0; }.area-label { color:var(--muted); font-size:.78rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; }.fact-text { white-space:pre-wrap; overflow-wrap:anywhere; }.source-list { margin-top:7px; }.source-detail { border-top:1px dashed #dfe5ea; padding:6px 0; font-size:.82rem; }.source-detail summary { cursor:pointer; color:var(--accent); }.source-detail a { color:var(--accent); overflow-wrap:anywhere; }.hash,.span { display:block; margin-top:4px; overflow-wrap:anywhere; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.74rem; }.span { font-family:inherit; color:var(--muted); }
 .compare-box,.ask-box,.claim-audit { margin-top:18px; padding:13px; background:var(--soft); border-radius:8px; }.compare-box h3,.ask-box h3,.claim-audit h3 { margin:0 0 8px; }.compare-table-wrap { overflow-x:auto; max-width:100%; min-width:0; }.compare-table { width:100%; min-width:620px; border-collapse:collapse; background:#fff; }.compare-table th,.compare-table td { border:1px solid var(--line); padding:8px; text-align:left; vertical-align:top; }.compare-table th { background:#f8fafc; }.compare-table th:first-child { width:180px; }.compare-table caption { text-align:left; padding-bottom:8px; font-weight:700; }.value-details { margin-top:6px; }.value-details summary { cursor:pointer; color:var(--accent); }.value-details pre { max-width:100%; max-height:260px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0 0; padding:8px; background:#fff; border:1px solid var(--line); font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; }.news-list { margin:8px 0 0; padding-left:20px; }.news-list li { margin:4px 0; }.news-list a { color:var(--accent); overflow-wrap:anywhere; }
@@ -447,8 +477,21 @@ function renderCompare(target) {
   const wrap=make('div',null,'compare-table-wrap'); const table=document.createElement('table'); table.className='compare-table'; table.append(make('caption','Side-by-side comparison table')); const thead=document.createElement('thead'); const head=document.createElement('tr'); head.append(make('th','Field')); selected.forEach(c=>head.append(make('th',c.name))); thead.append(head); table.append(thead); const body=document.createElement('tbody'); [['Revenue','revenue'],['Result','result'],['Assets','assets'],['Employees','employees'],['Period','period'],['Currency','currency'],['Scope','scope'],['Website','website'],['Hiring','hiring'],['Latest news','news']].forEach(([label,key])=>{const row=document.createElement('tr');row.append(make('th',label));selected.forEach(c=>row.append(make('td',compareValue(c,key))));body.append(row);}); table.append(body); wrap.append(table); target.append(wrap);
 }
 function askBox(company) { const box=make('section',null,'ask-box'); box.append(make('h3','Ask this company')); const row=make('div',null,'ask-row'); const input=document.createElement('input'); input.type='text'; input.placeholder='e.g. What is unknown?'; const button=make('button','Answer from retained evidence'); button.type='button'; const answer=make('div','Ask a question and the answer will cite the retained evidence.','answer'); button.addEventListener('click',()=>{const q=input.value.toLowerCase(); let text='The viewer only answers from published claims and shows unknowns when evidence is missing.'; if(/unknown|missing|not know/.test(q)) text=`Unknown areas: ${coverage(company).unknown.map(item=>`${item.label} — ${item.reason}`).join('; ') || 'none marked'}.`; else if(/hire|job|career/.test(q)) text=`Hiring evidence contains ${company.hiring_count} verified posting(s); a careers URL alone is not counted.`; else if(/news|activity|recent/.test(q)) text=`${company.news_count} dated public-activity item(s) are retained, each with a source row when available.`; else if(/where|municipality|location/.test(q)) text=`Registered municipality: ${company.municipality || 'not reported'}.`; answer.textContent=text;}); row.append(input,button); box.append(row,answer); return box; }
+const FOUND_LABELS = {official_website:'Official website', social_profile:'Company social profiles', hiring_signal:'Hiring', dated_news:'Dated news', dated_activity:'Dated registry activity'};
+function safeLink(url, text) { if (!url || !/^https?:\/\//i.test(url)) return null; const a=make('a',text); a.href=url; a.target='_blank'; a.rel='noopener'; return a; }
+function summaryBox(company) {
+  const box=make('section',null,'summary-box'); box.append(make('h3','Summary'));
+  if (!(company.summary||[]).length) { box.append(make('p','No sourced summary was produced for this company.','muted')); return box; }
+  company.summary.forEach(s=>{ const p=make('p',s.text+' '); const link=safeLink(s.source_url,'Source ↗'); if(link) p.append(link); box.append(p); }); return box;
+}
+function foundBox(company) {
+  const box=make('section',null,'found-box'); box.append(make('h3','Found online'));
+  const groups=Object.keys(FOUND_LABELS).filter(k=>(company.found_online||{})[k]?.length).map(k=>[k,company.found_online[k]]); if(!groups.length){ box.append(make('p','No website, social profile, hiring signal or dated item was verified.','muted')); return box; }
+  groups.forEach(([field,items])=>{ box.append(make('h4',`${FOUND_LABELS[field]||field} (${items.length})`)); const ul=document.createElement('ul'); items.slice(0,15).forEach(item=>{ const li=document.createElement('li'); const target=item.url || (field==='official_website'||field==='social_profile' ? 'https://'+item.value.replace(/^https?:\/\//,'') : null); const link=safeLink(target,item.value); li.append(link||make('span',item.value)); if(item.source_url && item.source_url!==target){ li.append(' '); const src=safeLink(item.source_url,'source ↗'); if(src) li.append(src);} ul.append(li); }); box.append(ul); }); return box;
+}
 function renderCompany() {
   const company=findCompany(state.selectedId); if(!company){view.replaceChildren(make('div','No company selected.'));return;} view.replaceChildren(); const stateCoverage=coverage(company); const head=make('div',null,'company-head'); const title=make('div'); title.append(make('h2',company.name),make('p',`${company.organisation_number} · ${company.municipality || 'Municipality unknown'} · ${company.industry || 'Industry unknown'}`)); head.append(title,make('div',`${stateCoverage.filled} of ${stateCoverage.total} data areas filled`,'muted')); view.append(head);
+  view.append(summaryBox(company), foundBox(company));
   const unknown=make('div',null,'unknown'); unknown.append(make('strong','What remains unknown: '),unknownList(company)); view.append(unknown);
   const areas=make('div',null,'areas'); AREA_DEFS.forEach(([key,label,fields])=>areas.append(areaNode(company,key,label,fields))); view.append(areas);
   const compare=make('section',null,'compare-box'); compare.append(make('h3','Compare this company')); const check=document.createElement('input'); check.type='checkbox'; check.checked=state.compare.has(company.organisation_number); const label=make('label',' Include in side-by-side comparison'); label.prepend(check); compare.append(label); const compareTable=make('div'); compare.append(compareTable); check.addEventListener('change',()=>{if(check.checked){if(state.compare.size>=3){check.checked=false;return;}state.compare.add(company.organisation_number);}else state.compare.delete(company.organisation_number);renderCompare(compareTable);}); view.append(compare); renderCompare(compareTable);

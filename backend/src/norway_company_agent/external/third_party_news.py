@@ -57,6 +57,7 @@ NEWS_SINGLE_TOKEN_CAPITALISED_ENV = "SIGNALPOST_NEWS_SINGLE_TOKEN_CAPITALISED"
 NEWS_TITLE_DEDUP_ENV = "SIGNALPOST_NEWS_TITLE_DEDUP"
 NEWS_POISONED_FEED_ENV = "SIGNALPOST_NEWS_POISONED_FEED"
 NEWS_NAME_COLLISION_ENV = "SIGNALPOST_NEWS_NAME_COLLISION"
+NEWS_PUBLISHER_PLACE_PROOF_ENV = "SIGNALPOST_NEWS_PUBLISHER_PLACE_PROOF"
 NEWS_REGION_GUARD_ENV = "SIGNALPOST_NEWS_REGION_GUARD"
 NEWS_DIAGNOSTICS_ENV = "SIGNALPOST_NEWS_DIAGNOSTICS"
 NEWS_ONE_WAY_FOLD_ENV = "SIGNALPOST_NEWS_ONE_WAY_FOLD"
@@ -64,6 +65,7 @@ NEWS_ADDRESS_VENUE_GUARD_ENV = "SIGNALPOST_NEWS_ADDRESS_VENUE_GUARD"
 NORWEGIAN_GIVEN_NAMES_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-given-names.txt"
 NORWEGIAN_PLACE_SET_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-news-places.json.gz"
 NORWEGIAN_NAME_COLLISION_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-news-name-collisions.json.gz"
+NEWS_COLLISION_PLACES_PATH = Path(__file__).resolve().parents[3] / "data" / "norwegian-news-collision-places.json.gz"
 _SEARCH_USER_AGENT = "SignalpostResearch/1.0 (bounded public-news qualification)"
 _LEGAL = {
     "as", "asa", "sa", "ans", "da", "enk", "nuf", "ba", "brl", "sti", "sam", "ks", "iks",
@@ -551,13 +553,53 @@ def _feed_name_collision(profile: dict[str, Any]) -> bool:
     return bool(own_org and own_org in owners and any(other_org != own_org for other_org in owners))
 
 
-def _feed_collision_proof(profile: dict[str, Any], title: str, description: str) -> bool:
+def _feed_collision_proof(profile: dict[str, Any], title: str, description: str, publisher: str = "") -> bool:
     text = f"{title} {description}"
     own_org = _org(profile)
     if own_org and own_org in extract_org_numbers(text):
         return True
     places, _addresses = _identity_fields(profile)
-    return any(_feed_location_match(place, text) for place in places)
+    if any(_feed_location_match(place, text) for place in places):
+        return True
+    return bool(publisher) and news_publisher_place_proof_enabled() and _feed_publisher_place_proof(profile, publisher)
+
+
+def news_publisher_place_proof_enabled(env: Any = None) -> bool:
+    """Accept a paper named after the company's town when the name is unique in its county."""
+    values = os.environ if env is None else env
+    return str(values.get(NEWS_PUBLISHER_PLACE_PROOF_ENV, "1")).strip() != "0"
+
+
+_NEWS_COLLISION_PLACES: dict[str, list[str]] | None = None
+
+
+def _news_collision_places() -> dict[str, list[str]]:
+    global _NEWS_COLLISION_PLACES
+    if _NEWS_COLLISION_PLACES is None:
+        try:
+            with gzip.open(NEWS_COLLISION_PLACES_PATH, "rt", encoding="utf-8") as handle:
+                _NEWS_COLLISION_PLACES = json.load(handle).get("places") or {}
+        except (OSError, ValueError):
+            _NEWS_COLLISION_PLACES = {}
+    return _NEWS_COLLISION_PLACES
+
+
+def _feed_publisher_place_proof(profile: dict[str, Any], publisher: str) -> bool:
+    """A local paper ("Brønnøysunds Avis") proves which same-name company is meant.
+
+    Holds only when the paper's name carries the business-address town and every
+    other owner of the name is registered in another county. Fails closed.
+    """
+    raw = profile.get("raw") or {}
+    towns = [profile.get("municipality"), raw.get("forretningsadresse.kommune"), raw.get("forretningsadresse.poststed")]
+    if not any(_feed_location_match(town, publisher) for town in towns if town):
+        return False
+    own = str(raw.get("forretningsadresse.kommunenummer") or profile.get("municipality_number") or "")
+    owners = list(_news_collision_places().get(" ".join(_registered_name_tokens(profile)), []))
+    if len(own) != 4 or own not in owners:
+        return False
+    owners.remove(own)
+    return all(len(other) == 4 and other[:2] != own[:2] for other in owners)
 
 
 def _feed_single_token_capitalised(profile: dict[str, Any], title: str, description: str) -> bool:
@@ -728,7 +770,7 @@ def _feed_identity_allowed(profile: dict[str, Any], title: str, description: str
         if (
             news_name_collision_enabled()
             and _feed_name_collision(profile)
-            and not _feed_collision_proof(profile, title, description)
+            and not _feed_collision_proof(profile, title, description, publisher)
         ):
             return False
         return True
@@ -942,8 +984,15 @@ def _feed_outlet_allowed(source_url: str) -> bool:
 
 def _feed_quote(exact: str, raw: bytes) -> dict[str, Any] | None:
     source = raw.decode("utf-8", errors="replace")
-    numeric_entities = "".join(f"&#{ord(character)};" if ord(character) > 127 else character for character in str(exact))
-    for candidate in (exact, html.escape(exact, quote=False), html.escape(exact, quote=True), numeric_entities):
+    def numeric(value: str) -> str:
+        return "".join(f"&#{ord(character)};" if ord(character) > 127 else character for character in value)
+
+    numeric_entities = numeric(str(exact))
+    candidates = [exact, html.escape(exact, quote=False), html.escape(exact, quote=True), numeric_entities]
+    # S63: Bing writes "Farge &amp; Interi&#248;r" - both escapes at once.
+    if str(os.environ.get("SIGNALPOST_NEWS_QUOTE_MIXED_ENTITIES", "1")).strip() != "0":
+        candidates.append(numeric(html.escape(str(exact), quote=False)))
+    for candidate in candidates:
         quote = quote_for(candidate, source, text_view="raw")
         if quote:
             return quote

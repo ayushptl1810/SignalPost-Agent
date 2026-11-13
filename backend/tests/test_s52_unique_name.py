@@ -203,6 +203,33 @@ def test_s61_own_same_name_branch_is_not_a_namesake_but_foreign_branch_is(tmp_pa
     assert (tmp_path / "addr-False.json.gz").read_bytes() == (tmp_path / "addr-True.json.gz").read_bytes()
 
 
+def test_s63_branch_domain_is_owned_by_parent_in_v2(tmp_path: Path) -> None:
+    source = tmp_path / "enheter.csv.gz"
+    fields = ["organisasjonsnummer", "navn", "organisasjonsform.kode", "hjemmeside", "konkurs", "underAvvikling", "slettedato"]
+    with gzip.open(source, "wt", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter=";", lineterminator="\n")
+        writer.writeheader()
+        writer.writerow({"organisasjonsnummer": ORG, "navn": "KJELDE AS", "organisasjonsform.kode": "AS", "hjemmeside": "www.kjelde.no", "konkurs": "false", "underAvvikling": "false"})
+        writer.writerow({"organisasjonsnummer": "923609033", "navn": "OTHER PARENT AS", "organisasjonsform.kode": "AS", "konkurs": "false", "underAvvikling": "false"})
+    underunits = tmp_path / "underenheter.json.gz"
+    with gzip.open(underunits, "wt", encoding="utf-8") as handle:
+        json.dump([
+            {"organisasjonsnummer": "999557244", "navn": "KJELDE AS AVD BERGEN", "overordnetEnhet": ORG, "hjemmeside": "kjelde.no"},
+            {"organisasjonsnummer": "999557252", "navn": "OTHER PARENT AS", "overordnetEnhet": "923609033", "hjemmeside": "shared.no"},
+        ], handle)
+
+    def domains(ignore: bool) -> dict:
+        output = tmp_path / f"index-{ignore}.json.gz"
+        build_index(source, output, underunits_path=underunits, address_output_path=tmp_path / f"addr-{ignore}.json.gz", ignore_own_branches=ignore)
+        with gzip.open(output, "rt", encoding="utf-8") as handle:
+            return json.load(handle)["domains"]
+
+    legacy, own = domains(False), domains(True)
+    assert legacy["kjelde.no"] == sorted([ORG, "999557244"]) and own["kjelde.no"] == [ORG]
+    # Another company's branch still counts as that other company.
+    assert own["shared.no"] == ["923609033"]
+
+
 def test_s61_v2_name_index_is_default_and_switch_restores_v1(monkeypatch: pytest.MonkeyPatch) -> None:
     from norway_company_agent.web import name_index
 

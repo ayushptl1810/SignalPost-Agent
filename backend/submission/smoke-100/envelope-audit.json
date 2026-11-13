@@ -5,12 +5,15 @@
       "available": 100
     },
     "company_brief": {
-      "available": 99,
-      "ambiguous": 1
+      "available": 98,
+      "ambiguous": 2
+    },
+    "dated_activity": {
+      "available": 748
     },
     "dated_news": {
-      "not_available": 94,
-      "available": 35,
+      "available": 43,
+      "not_available": 91,
       "blocked": 3
     },
     "financial_figure": {
@@ -36,16 +39,16 @@
       "available": 100
     },
     "official_website": {
-      "available": 10,
-      "not_available": 84,
-      "failed": 3,
+      "available": 11,
+      "not_available": 82,
+      "failed": 4,
       "blocked": 3
     },
     "public_brand_description": {
-      "available": 6
+      "available": 7
     },
     "public_brand_title": {
-      "available": 10
+      "available": 11
     },
     "refresh_metadata": {
       "not_available": 100
@@ -59,11 +62,11 @@
       "not_available": 26
     },
     "role": {
-      "available": 391
+      "available": 392
     },
     "social_profile": {
-      "not_available": 91,
-      "failed": 3,
+      "not_available": 89,
+      "failed": 4,
       "available": 8,
       "blocked": 3
     }

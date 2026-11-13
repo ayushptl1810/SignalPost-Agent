@@ -1447,7 +1447,9 @@ def build_contract_sections(
 
     def social_match_key(url: str) -> str:
         parsed = urllib.parse.urlparse(url if "://" in url else "https://" + url)
-        return f"{(parsed.hostname or '').casefold().removeprefix('www.')}{parsed.path.casefold()}"
+        key = f"{(parsed.hostname or '').casefold().removeprefix('www.')}{parsed.path.casefold()}"
+        # A facebook page id lives in the query; without it every profile.php link would share one key.
+        return key + (f"?{parsed.query}" if key.endswith("/profile.php") and parsed.query else "")
 
     def builderr_social_value(url: str) -> str:
         """Use Builderr's stable display key without changing the source URL."""

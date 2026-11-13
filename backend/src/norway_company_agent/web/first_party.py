@@ -95,6 +95,26 @@ FOREIGN_CC_TLDS = frozenset({
     "at", "be", "ch", "cz", "de", "dk", "es", "fi", "fr", "gb", "ie", "is", "it", "lu", "nl", "pl", "se", "uk",
 })
 FOREIGN_ENTITY_FORM_RE = re.compile(r"\b(?:AB|GMBH|LTD|LIMITED|OY|S\.A\.|SAS|B\.V\.)\b", re.I)
+# S63: the final gate's foreign-form veto targets a same-name foreign company
+# ("SMA Mineral AB"). Matched case-sensitively, and only right after one of the
+# company's own name words, so "limited flow control" or a partner's "Balanco
+# Oy" elsewhere on the page no longer withholds a verified site.
+FOREIGN_FORM_NAME_ADJACENT_ENV = "SIGNALPOST_FOREIGN_FORM_NAME_ADJACENT"
+_FOREIGN_FORM_SUFFIX_RE = re.compile(r"\b(?:AB|GmbH|GMBH|Ltd|LTD|Limited|LIMITED|Oy|OY|S\.A\.|SAS|B\.V\.)(?![\w])")
+_NAME_FORM_WORDS = frozenset({"as", "asa", "ans", "da", "nuf", "sa", "ks", "og", "and", "the"})
+
+
+def _foreign_form_after_own_name(text: str, name: Any) -> bool:
+    if str(os.environ.get(FOREIGN_FORM_NAME_ADJACENT_ENV, "1")).strip() == "0":
+        return bool(FOREIGN_ENTITY_FORM_RE.search(text))
+    own = {token for token in _tokens(name) if token not in _NAME_FORM_WORDS and len(token) >= 2}
+    if not own:
+        return bool(FOREIGN_ENTITY_FORM_RE.search(text))
+    for match in _FOREIGN_FORM_SUFFIX_RE.finditer(text):
+        before = _tokens(text[max(0, match.start() - 40): match.start()])
+        if before and before[-1] in own:
+            return True
+    return False
 FOREIGN_MARKER_RE = re.compile(
     r"\b(?:sweden|swedish|sverige|sveriges|filipstad|germany|german|deutschland|france|french|paris|united\s+kingdom|uk|england|denmark|danish|finland|finnish|europ(?:e|ean))\b"
     r"|(?:\+|00)(?:31|32|33|41|43|45|46|48|49|44|358|420)\b",
@@ -425,7 +445,41 @@ def _g4_address_match(text: str, street: str, postcode: str) -> bool:
         return False
     street_tokens = set(_tokens(street))
     page_tokens = set(_tokens(text))
-    return bool(street_tokens and len(street_tokens & page_tokens) >= max(1, min(2, len(street_tokens))))
+    if street_tokens and len(street_tokens & page_tokens) >= max(1, min(2, len(street_tokens))):
+        return True
+    return _compact_street_match(text, street)
+
+
+STREET_COMPACT_MATCH_ENV = "SIGNALPOST_STREET_COMPACT_MATCH"
+
+
+def _street_word(token: str) -> str:
+    for short, full in (("gt", "gate"), ("vn", "veien"), ("vegen", "veien")):
+        if token.endswith(short) and (token == short or len(token) > len(short) + 3):
+            return token[: -len(short)] + full
+    return token
+
+
+def _compact_street_match(text: str, street: str) -> bool:
+    """S63: "Thereses gate 46" = "Theresesgate 46" = "Theresesgt. 46" (name words joined, same house number)."""
+    if str(os.environ.get(STREET_COMPACT_MATCH_ENV, "1")).strip() == "0":
+        return False
+    street_tokens = [_street_word(token) for token in _tokens(str(street).splitlines()[-1] if street else "")]
+    words = [token for token in street_tokens if not token[:1].isdigit()]
+    numbers = [token for token in street_tokens if token[:1].isdigit()]
+    if not words or not numbers:
+        return False
+    key = _street_word("".join(words))
+    page = [_street_word(token) for token in _tokens(text)]
+    for start in range(len(page)):
+        joined = ""
+        for end in range(start, min(start + 3, len(page) - 1)):
+            if page[end][:1].isdigit():
+                break
+            joined = _street_word(joined + page[end])
+            if joined == key and page[end + 1] == numbers[0]:
+                return True
+    return False
 
 
 def _address_fold_tokens(value: Any) -> list[str]:
@@ -1167,7 +1221,7 @@ def final_website_publish_gate(
     }
     corroboration["unique_name_domain"] = unique_name_proof
     has_registry_corroboration = any(corroboration.values())
-    foreign_entity_form = bool(FOREIGN_ENTITY_FORM_RE.search(text))
+    foreign_entity_form = _foreign_form_after_own_name(text, profile.get("name"))
     g4_address_tiebreak = bool(
         g4.get("rule") in {"g4_address_tiebreak", "g4_truncated_name_address"}
         and (

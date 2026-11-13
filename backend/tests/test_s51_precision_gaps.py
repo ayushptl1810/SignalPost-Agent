@@ -180,6 +180,30 @@ def test_s51_falkor_style_registry_email_proof_still_publishes() -> None:
     assert (result["website_g4"]["evidence"]["value"]["final_url"]) == url
 
 
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("FALKOR AS", "Falkor solved limited flow control of MEG injection. Main Street 1 0123 Oslo post@falkor.com"),
+        ("TIND ØKONOMI AS", "Tind Økonomi AS og Balanco Oy slår seg sammen. Main Street 1 0123 Oslo post@falkor.com"),
+    ],
+)
+def test_s63_foreign_form_away_from_own_name_does_not_withhold(name: str, text: str) -> None:
+    profile = _profile(org="916981880", name=name, website="https://falkor.com/", email="post@falkor.com")
+    url = "https://falkor.com/"
+    result = _run_fixture(profile, {url: _page(url, title=name.title(), text=text)})
+
+    assert result["states"]["official_website_g4"] == "available"
+
+
+def test_s63_foreign_form_adjacency_has_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIGNALPOST_FOREIGN_FORM_NAME_ADJACENT", "0")
+    profile = _profile(org="916981880", name="FALKOR AS", website="https://falkor.com/", email="post@falkor.com")
+    url = "https://falkor.com/"
+    page = _page(url, title="Falkor", text="Falkor solved limited flow control. Main Street 1 0123 Oslo post@falkor.com")
+
+    assert _run_fixture(profile, {url: page})["states"]["official_website_g4"] != "available"
+
+
 def test_s51_final_gate_allows_own_org_number_on_page() -> None:
     org = "923609016"
     profile = _profile(org=org, name="Example Drift AS", website="https://example.no/")

@@ -169,3 +169,13 @@ def test_feed_bytes_switch_is_default_on_and_explicit_zero_is_a_kill_switch() ->
         rows, _report = third_party_news._search_google(_profile(), timeout=1.0)
     feed.assert_not_called()
     assert rows == []
+
+
+def test_s63_feed_quote_matches_mixed_amp_and_numeric_entities(monkeypatch) -> None:
+    from norway_company_agent.external.third_party_news import _feed_quote
+
+    raw = b"<item><title>Pilene peker nedover for Insbo Sirnes Farge &amp; Interi&#248;r AS i 2024-regnskapet</title></item>"
+    title = "Pilene peker nedover for Insbo Sirnes Farge & Interiør AS i 2024-regnskapet"
+    assert _feed_quote(title, raw)
+    monkeypatch.setenv("SIGNALPOST_NEWS_QUOTE_MIXED_ENTITIES", "0")
+    assert not _feed_quote(title, raw)

@@ -27,6 +27,17 @@ SOCIAL_LEGAL_NAME_REASONS = frozenset({
     "normalized legal-name sequence appears in the social handle",
     "single distinctive legal-name token appears in the social handle",
 })
+FB_PAGE_ID_REASON = "only facebook page id linked by the verified website"
+
+
+def _admit_sole_facebook_page_id(assessments: list[dict[str, Any]]) -> None:
+    """A verified site linking one numeric facebook page id, and no named page, links its own page."""
+    facebook = [item for item in assessments if item.get("platform") == "facebook"]
+    page_ids = {str(item.get("url") or "") for item in facebook if "/profile.php?id=" in str(item.get("url") or "")}
+    if len(page_ids) != 1 or len(facebook) != sum(1 for item in facebook if str(item.get("url") or "") in page_ids):
+        return
+    for item in facebook:
+        item.update(publishable=True, identity_score=0.95, reason=FB_PAGE_ID_REASON)
 
 
 MAX_OTHER_ORG_NUMBERS = 3
@@ -262,7 +273,7 @@ def apply_g4_site_social_links(website: dict[str, Any]) -> dict[str, Any]:
     for item in value.get("social_link_assessments") or []:
         if not isinstance(item, dict) or item.get("publishable") is not True:
             continue
-        if str(item.get("reason") or "") not in SOCIAL_LEGAL_NAME_REASONS:
+        if str(item.get("reason") or "") not in SOCIAL_LEGAL_NAME_REASONS | {FB_PAGE_ID_REASON}:
             continue
         try:
             identity_score = float(item.get("identity_score") or 0.0)
@@ -295,6 +306,7 @@ def apply_website_identity_gate(profile: dict[str, Any], website: dict[str, Any]
         registered = host.removeprefix("www.")
     domain_label = registered.rsplit(".", 2)[0] if registered.count(".") >= 2 else registered.split(".", 1)[0]
     social_assessments = [assess_social_identity(profile, link, domain_label=domain_label) for link in original]
+    _admit_sole_facebook_page_id(social_assessments)
     social_v2 = str(os.environ.get("SIGNALPOST_SOCIAL_V2", "1")).strip() != "0"
     homepage_context = {
         str(item.get("url") or "").casefold()

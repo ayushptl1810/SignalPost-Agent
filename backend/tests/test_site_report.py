@@ -170,3 +170,50 @@ class SiteReportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_s61_embedded_viewer_data_parses_and_keeps_summary_and_repeated_facts() -> None:
+    import json
+    import re
+
+    evidence = [{"id": "ev-1", "source_url": "https://example.no/", "retrieved_at": "2026-10-01T00:00:00Z", "content_sha256": "a" * 64, "claim_span": "Example"}]
+    rows = [
+        {
+            "organisation_number": org,
+            "profile": {"name": f"Example {org} AS", "municipality": "Oslo", "raw": {}},
+            "claims": [
+                {"field": "official_website", "availability": "available", "value": "example.no", "evidence_ids": ["ev-1"]},
+                {"field": "social_profile", "availability": "available", "value": "facebook.com/example", "evidence_ids": ["ev-1"]},
+                {"field": "social_profile", "availability": "available", "value": "instagram.com/example", "evidence_ids": ["ev-1"]},
+            ],
+            "evidence": evidence,
+            "synthesis": {"sentences": [{"statement": "Example AS is a limited company (AS).", "source_url": "https://example.no/"}]},
+        }
+        for org in ("912345678", "912345679")
+    ]
+    report = build_report(rows)
+    payload = re.search(r'id="report-data"[^>]*>(.*?)</script>', report, re.S).group(1)
+    companies = json.loads(payload)
+    assert [c["organisation_number"] for c in companies] == ["912345678", "912345679"]
+    assert [item["value"] for item in companies[0]["found_online"]["social_profile"]] == ["facebook.com/example", "instagram.com/example"]
+    assert companies[0]["summary"][0]["text"] == "Example AS is a limited company (AS)."
+
+
+def test_s64_viewer_counts_repeated_news_and_hiring_claims() -> None:
+    import json
+    import re
+
+    evidence = [{"id": "ev-1", "source_url": "https://bt.no/a", "retrieved_at": "2026-10-01T00:00:00Z", "content_sha256": "a" * 64, "claim_span": "Example"}]
+    row = {
+        "organisation_number": "912345678",
+        "profile": {"name": "Example AS", "municipality": "Bergen", "raw": {}},
+        "claims": [
+            {"field": "dated_news", "availability": "available", "value": "Example AS vokser (2025-08-01)", "evidence_ids": ["ev-1"]},
+            {"field": "dated_news", "availability": "available", "value": "Example AS ansetter (2025-09-01)", "evidence_ids": ["ev-1"]},
+            {"field": "hiring_signal", "availability": "available", "value": "Elektriker", "evidence_ids": ["ev-1"]},
+        ],
+        "evidence": evidence,
+    }
+    payload = re.search(r'id="report-data"[^>]*>(.*?)</script>', build_report([row]), re.S).group(1)
+    company = json.loads(payload)[0]
+    assert (company["news_count"], company["hiring_count"]) == (2, 1)
