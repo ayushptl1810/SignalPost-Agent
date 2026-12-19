@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import time
@@ -151,24 +152,41 @@ def company_answer(request: Request, organisation_number: str, payload: AnswerRe
     return {"data": {"organisation_number": org, **answer_question(payload.question, snapshot["envelope"])}}
 
 
-@app.get("/api/v1/companies/{organisation_number}/trace")
-def company_trace(request: Request, organisation_number: str) -> StreamingResponse:
-    """Server-sent events replaying the recorded run, one real evidence record per step."""
-    org = _org_or_422(organisation_number)
+_TRACE_TTL_SECONDS = 600
+_TRACE_MAX_ENTRIES = 256
+_trace_cache: dict[str, tuple[float, dict[str, Any], list[dict[str, Any]]]] = {}
+
+
+def _trace_for(request: Request, org: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Meta and steps for a company, cached briefly so repeated replays do not each take a database connection."""
+    now = time.monotonic()
+    hit = _trace_cache.get(org)
+    if hit and hit[0] > now:
+        return hit[1], hit[2]
     snapshot = _database(request).get_snapshot(org)
     if not snapshot:
         raise HTTPException(status_code=404, detail={"code": "company_not_found", "message": "No profile has been imported for this organisation number."})
     envelope = snapshot["envelope"]
-    steps = build_trace(envelope)
     run = envelope.get("run") if isinstance(envelope.get("run"), dict) else {}
+    steps = build_trace(envelope)
+    meta = {"run_id": snapshot["run_id"], "started_at": run.get("started_at"), "completed_at": run.get("completed_at"), "steps": len(steps)}
+    if len(_trace_cache) >= _TRACE_MAX_ENTRIES:
+        _trace_cache.pop(next(iter(_trace_cache)))
+    _trace_cache[org] = (now + _TRACE_TTL_SECONDS, meta, steps)
+    return meta, steps
 
-    def stream():
-        meta = {"run_id": snapshot["run_id"], "started_at": run.get("started_at"), "completed_at": run.get("completed_at"), "steps": len(steps)}
+
+@app.get("/api/v1/companies/{organisation_number}/trace")
+def company_trace(request: Request, organisation_number: str) -> StreamingResponse:
+    """Server-sent events replaying the recorded run, one real evidence record per step."""
+    meta, steps = _trace_for(request, _org_or_422(organisation_number))
+
+    async def stream():
         yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
         previous = 0.0
         for index, step in enumerate(steps):
             if index:
-                time.sleep(min(max(0.0, step["t"] - previous), 0.35) if step["kind"] == "source" else 0.3)
+                await asyncio.sleep(min(max(0.0, step["t"] - previous), 0.35) if step["kind"] == "source" else 0.3)
             previous = step["t"]
             yield f"event: step\ndata: {json.dumps({**step, 'index': index})}\n\n"
         yield "event: end\ndata: {}\n\n"
