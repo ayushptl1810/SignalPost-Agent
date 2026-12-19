@@ -108,9 +108,22 @@ class Database:
             connection.execute("SELECT 1")
             return True
 
-    def list_companies(self, *, query: str | None, coverage: str, sort: str, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+    def list_companies(
+        self,
+        *,
+        query: str | None,
+        coverage: str,
+        sort: str,
+        limit: int,
+        offset: int,
+        has: tuple[str, ...] = (),
+        include_envelope: bool = False,
+    ) -> tuple[list[dict[str, Any]], int]:
         conditions = ["TRUE"]
         params: list[Any] = []
+        for field in has:
+            conditions.append("latest_envelope->'claims' @> %s::jsonb")
+            params.append(Jsonb([{"field": field, "availability": "available"}]))
         if query:
             pattern = f"%{query}%"
             conditions.append("(organisation_number ILIKE %s OR name ILIKE %s OR municipality ILIKE %s OR industry_label ILIKE %s)")
@@ -128,10 +141,24 @@ class Database:
         with self.pool.connection() as connection:
             total = connection.execute(f"SELECT count(*) AS count FROM companies WHERE {where}", params).fetchone()["count"]
             rows = connection.execute(
-                f"SELECT organisation_number, name, legal_name, municipality, industry_label, coverage_score, latest_run_id, latest_checked, latest_envelope FROM companies WHERE {where} ORDER BY {order_by} LIMIT %s OFFSET %s",
+                f"SELECT organisation_number, name, legal_name, municipality, industry_label, coverage_score, latest_run_id, latest_checked{', latest_envelope' if include_envelope else ''} FROM companies WHERE {where} ORDER BY {order_by} LIMIT %s OFFSET %s",
                 [*params, limit, offset],
             ).fetchall()
         return list(rows), int(total)
+
+    def stats(self) -> dict[str, int]:
+        """Dataset-wide counts used by the frontend's headline tiles."""
+        def has(field: str) -> str:
+            return f"count(*) FILTER (WHERE latest_envelope->'claims' @> '[{{\"field\": \"{field}\", \"availability\": \"available\"}}]'::jsonb)"
+        query = (
+            "SELECT count(*) AS companies, "
+            f"{has('official_website')} AS with_website, {has('social_profile')} AS with_social, "
+            f"{has('dated_news')} AS with_news, {has('hiring_signal')} AS with_hiring, "
+            "count(*) FILTER (WHERE coverage_score = 5) AS fully_covered FROM companies"
+        )
+        with self.pool.connection() as connection:
+            row = connection.execute(query).fetchone()
+        return {key: int(value) for key, value in row.items()}
 
     def get_company(self, organisation_number: str) -> dict[str, Any] | None:
         with self.pool.connection() as connection:

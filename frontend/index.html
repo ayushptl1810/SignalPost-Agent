@@ -3,171 +3,223 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SignalPost — evidence-first company research</title>
-<meta name="description" content="Browse evidence-backed profiles of Norwegian companies, served live from a FastAPI + Postgres backend.">
+<title>SignalPost — know the company behind the registration</title>
+<meta name="description" content="Source-attributed profiles of Norwegian companies, served live from a FastAPI + Postgres backend.">
 <style>
-:root{--bg:#0e1116;--panel:#161b22;--line:#262d38;--text:#e6e9ef;--muted:#8b95a5;--accent:#5eead4;--warn:#f5b86b;--radius:10px}
-@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--panel:#fff;--line:#e2e5ea;--text:#171a21;--muted:#5d6675;--accent:#0f766e;--warn:#b45309}}
+:root{--ink:#17202a;--muted:#5f6b76;--line:#d9e0e7;--accent:#075985;--accent-soft:#e8f3fb;--soft:#f4f7fa;--panel:#fff;--bg:#fff;--good:#166534;--warn:#92400e;--hero:linear-gradient(180deg,#eef5fb,#fff)}
+@media (prefers-color-scheme:dark){:root{--ink:#e6e9ef;--muted:#98a3b3;--line:#283140;--accent:#7cc4ee;--accent-soft:#12283a;--soft:#141a22;--panel:#10151c;--bg:#0b0f14;--good:#4ade80;--warn:#f5b86b;--hero:linear-gradient(180deg,#0f1a26,#0b0f14)}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
 a{color:var(--accent)}
-header{max-width:1100px;margin:0 auto;padding:28px 20px 8px}
-h1{margin:0;font-size:26px;letter-spacing:-.01em}
-.sub{color:var(--muted);margin:6px 0 0;max-width:70ch}
-#status{display:inline-flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;color:var(--muted)}
-#status i{width:8px;height:8px;border-radius:50%;background:var(--warn)}
-#status.ok i{background:#34d399}
-main{max-width:1100px;margin:0 auto;padding:12px 20px 60px}
-.controls{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
-input,select,button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 12px}
-input[type=search]{flex:1 1 260px}
+.hero{background:var(--hero);border-bottom:1px solid var(--line)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+.hero .wrap{padding-top:34px;padding-bottom:26px}
+h1{margin:0;font-size:clamp(28px,4.4vw,44px);line-height:1.1;letter-spacing:-.025em}
+.lede{color:var(--muted);margin:10px 0 0;max-width:68ch;font-size:16px}
+#status{display:inline-flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;color:var(--muted)}
+#status i{width:8px;height:8px;border-radius:50%;background:#f59e0b}
+#status.ok i{background:#22c55e}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:18px 0}
+.tile{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.tile b{display:block;font-size:28px;line-height:1.1}
+.tile span{color:var(--muted);font-size:13px}
+.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:14px}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;color:var(--muted)}
+input,select,button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+input[type=search]{min-width:260px}
 button{cursor:pointer}
 button:hover:not(:disabled){border-color:var(--accent)}
 button:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px;text-align:left;display:block;width:100%}
-.card:hover{border-color:var(--accent)}
-.card h3{margin:0 0 2px;font-size:16px}
+.check{display:flex;align-items:center;gap:6px;font-size:14px;padding:9px 2px;color:var(--ink)}
+.check input{padding:0;width:16px;height:16px}
+.count{margin-left:auto;color:var(--muted);font-size:13px;padding-bottom:10px}
+.layout{display:grid;grid-template-columns:minmax(300px,380px) 1fr;gap:16px;align-items:start;padding-bottom:50px}
+.box{border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.box>h2{margin:0;padding:12px 16px;font-size:14px;background:var(--soft);border-bottom:1px solid var(--line)}
+.list{max-height:calc(100vh - 150px);overflow:auto}
+.item{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);text-decoration:none;color:inherit}
+.item:hover{background:var(--soft)}
+.item.on{background:var(--accent-soft);box-shadow:inset 3px 0 var(--accent)}
+.item strong{display:block;font-size:14.5px}
 .meta{color:var(--muted);font-size:13px}
-.dots{display:inline-flex;gap:3px;vertical-align:middle;margin-right:6px}
-.dots b{width:8px;height:8px;border-radius:50%;background:var(--line)}
-.dots b.on{background:var(--accent)}
-.pager{display:flex;justify-content:space-between;align-items:center;margin:18px 0;color:var(--muted)}
-.back{margin:8px 0 14px}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:14px}
-.panel h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
-.title{font-size:24px;margin:0}
-table{border-collapse:collapse;width:100%;font-size:14px}
-th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
-th:first-child,td:first-child{text-align:left}
+.pill{font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent);white-space:nowrap}
+.pill.full{background:#dcfce7;color:#166534}
+@media (prefers-color-scheme:dark){.pill.full{background:#12301c;color:#4ade80}}
+.pager{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;color:var(--muted);font-size:13px;border-top:1px solid var(--line)}
+.pager button{padding:6px 10px}
+.detail{padding:20px}
+.detail h1.name{font-size:26px;letter-spacing:-.01em}
+.top{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline}
+.summary{background:var(--accent-soft);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:16px 0}
+.summary h3,.sec h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.summary p{margin:6px 0}
+.src{font-size:12.5px;white-space:nowrap}
+.sec{margin-top:22px}
 .scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:600;font-size:13px}
 ul.plain{list-style:none;margin:0;padding:0}
-ul.plain li{padding:6px 0;border-bottom:1px solid var(--line)}
+ul.plain li{padding:7px 0;border-bottom:1px solid var(--line)}
 ul.plain li:last-child{border:0}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin-left:6px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 10px}
 .chips button{border-radius:999px;font-size:13px;padding:6px 12px}
 .ask{display:flex;gap:8px}
 .ask input{flex:1}
-.answer{margin-top:12px;padding:12px;border-left:3px solid var(--accent);background:var(--bg);border-radius:6px}
-.src{font-size:13px;color:var(--muted);margin-top:6px}
-.tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin-left:6px}
-.empty,.err{color:var(--muted);padding:30px 0;text-align:center}
+.ask button{background:var(--accent);color:#fff;border-color:var(--accent)}
+.answer{margin-top:12px;padding:12px 14px;border-left:3px solid var(--accent);background:var(--soft);border-radius:6px}
+.empty,.err{color:var(--muted);padding:40px 20px;text-align:center}
 .err{color:var(--warn)}
-footer{max-width:1100px;margin:0 auto;padding:0 20px 40px;color:var(--muted);font-size:13px}
 details summary{cursor:pointer;color:var(--muted)}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;padding:18px 0 34px}
+@media (max-width:900px){.layout{grid-template-columns:1fr}.list{max-height:420px}.count{margin-left:0}}
 </style>
 </head>
 <body>
-<header>
-  <h1>SignalPost</h1>
-  <p class="sub">Evidence-first profiles of Norwegian companies. Every fact is tied to a public source, and the agent abstains when the record has nothing. This page calls a live FastAPI + Postgres backend.</p>
+<div class="hero"><div class="wrap">
+  <h1>Know the company behind the registration.</h1>
+  <p class="lede">Find and verify source-attributed information on Norwegian companies. Every published claim keeps its source and retrieval time, and the agent says "not available" instead of guessing.</p>
   <div id="status"><i></i><span>Connecting to API…</span></div>
-</header>
-<main id="app"></main>
-<footer>
-  Data: Brønnøysund registers (NLOD), NAV public feed, company websites. Demo of a 100-company batch run, not live crawling.
-  · <a id="docs" target="_blank" rel="noopener">API docs</a>
-  · <a href="https://github.com/ayushptl1810/SignalPost-Agent" target="_blank" rel="noopener">Source</a>
-</footer>
+</div></div>
+
+<div class="wrap">
+  <div class="tiles" id="tiles" aria-live="polite"></div>
+  <div class="filters">
+    <label class="f">Find a company<input id="q" type="search" placeholder="Name, org number, town or industry"></label>
+    <label class="f">Coverage<select id="coverage"><option value="all">Any</option><option value="complete">Complete (5/5)</option><option value="review">Needs review (&lt;3)</option></select></label>
+    <label class="f">Sort<select id="sort"><option value="name">Name A–Z</option><option value="complete">Most complete</option><option value="recent">Recently updated</option></select></label>
+    <label class="check"><input type="checkbox" id="has_website"> Has website</label>
+    <label class="check"><input type="checkbox" id="has_social"> Has social</label>
+    <label class="check"><input type="checkbox" id="has_news"> Has news</label>
+    <button id="reset" type="button">Reset</button>
+    <span class="count" id="count"></span>
+  </div>
+
+  <div class="layout">
+    <section class="box" aria-label="Company index">
+      <h2>Company index</h2>
+      <div class="list" id="list"><p class="empty">Loading…</p></div>
+      <div class="pager"><button id="prev" type="button">← Prev</button><span id="range"></span><button id="next" type="button">Next →</button></div>
+    </section>
+    <section class="box" aria-label="Company view">
+      <h2>Company view</h2>
+      <div class="detail" id="detail"><p class="empty">Pick a company from the index.</p></div>
+    </section>
+  </div>
+
+  <footer>
+    Data: Brønnøysund registers (NLOD), NAV public feed, company websites. A demo of a 100-company batch run, not live crawling.
+    · <a id="docs" target="_blank" rel="noopener">API docs</a>
+    · <a href="https://github.com/ayushptl1810/SignalPost-Agent" target="_blank" rel="noopener">Source</a>
+  </footer>
+</div>
+
 <script>
 // Only these origins are accepted; ?api= is for local development and cannot point anywhere else.
 const ALLOWED_API = ['https://signalpost-api.onrender.com', 'http://localhost:8000', 'http://127.0.0.1:8000'];
 const requested = (new URLSearchParams(location.search).get('api') || '').replace(/\/$/, '');
 const API = ALLOWED_API.includes(requested) ? requested : ALLOWED_API[0];
-const PAGE = 12;
-const app = document.getElementById('app');
-const state = { q: '', coverage: 'all', sort: 'complete', offset: 0 };
-document.getElementById('docs').href = API + '/docs';
+const PAGE = 25;
+const $ = id => document.getElementById(id);
+const state = { q: '', coverage: 'all', sort: 'name', offset: 0, has_website: false, has_social: false, has_news: false };
+$('docs').href = API + '/docs';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : null;
 const link = (u, text) => safeUrl(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(text || u)}</a>` : esc(text || '');
+const num = v => Math.max(0, Math.min(Number.parseInt(v, 10) || 0, 1e9));
 const nok = v => typeof v === 'number' ? 'NOK ' + Math.round(v).toLocaleString('en-GB') : '—';
 
 async function api(path, opts) {
-  const status = document.getElementById('status');
+  const status = $('status');
   const slow = setTimeout(() => { status.classList.remove('ok'); status.lastChild.textContent = 'Waking the free-tier API, this can take up to a minute…'; }, 3000);
   try {
     const res = await fetch(API + path, opts);
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body?.detail?.message || `HTTP ${res.status}`);
-    status.classList.add('ok'); status.lastChild.textContent = 'API connected';
+    status.classList.add('ok'); status.lastChild.textContent = 'Live API connected';
     return body;
   } finally { clearTimeout(slow); }
 }
 
-const num = v => Math.max(0, Math.min(Number.parseInt(v, 10) || 0, 1e9));
-function dots(n) { n = Math.min(num(n), 5); return`<span class="dots" title="${n} of 5 areas covered">${[1,2,3,4,5].map(i => `<b class="${i <= n ? 'on' : ''}"></b>`).join('')}</span>`; }
-
-/* ---------- list ---------- */
-function renderList() {
-  app.innerHTML = `
-    <div class="controls">
-      <input id="q" type="search" placeholder="Search name, org number, town or industry" value="${esc(state.q)}" aria-label="Search companies">
-      <select id="coverage" aria-label="Coverage filter">
-        <option value="all">All coverage</option><option value="complete">Complete (5/5)</option><option value="review">Needs review (&lt;3)</option>
-      </select>
-      <select id="sort" aria-label="Sort">
-        <option value="complete">Most complete</option><option value="name">Name A–Z</option><option value="recent">Recently updated</option>
-      </select>
-    </div>
-    <div id="results"><p class="empty">Loading…</p></div>`;
-  document.getElementById('coverage').value = state.coverage;
-  document.getElementById('sort').value = state.sort;
-  let t;
-  document.getElementById('q').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value; state.offset = 0; loadResults(); }, 300); });
-  for (const id of ['coverage', 'sort']) document.getElementById(id).addEventListener('change', e => { state[id] = e.target.value; state.offset = 0; loadResults(); });
-  loadResults();
+/* ---------- headline tiles ---------- */
+async function loadStats() {
+  try {
+    const d = (await api('/api/v1/stats')).data;
+    $('tiles').dataset.total = num(d.companies);
+    const tile = (n, label) => `<div class="tile"><b>${num(n)}</b><span>${esc(label)}</span></div>`;
+    $('tiles').innerHTML = tile(d.companies, 'companies') + tile(d.with_website, 'verified websites') + tile(d.with_social, 'verified social profiles') + tile(d.with_news, 'with dated news') + tile(d.fully_covered, 'fully covered (5/5)');
+  } catch (e) { $('tiles').innerHTML = ''; }
 }
 
-let reqId = 0;
-async function loadResults() {
-  const my = ++reqId, box = document.getElementById('results');
+/* ---------- list ---------- */
+let reqId = 0, selected = null;
+async function loadList() {
+  const my = ++reqId;
   const qs = new URLSearchParams({ coverage: state.coverage, sort: state.sort, limit: PAGE, offset: state.offset });
   if (state.q) qs.set('q', state.q);
+  for (const k of ['has_website', 'has_social', 'has_news']) if (state[k]) qs.set(k, 'true');
   try {
     const { data, meta } = await api('/api/v1/companies?' + qs);
     if (my !== reqId) return;
-    if (!data.length) { box.innerHTML = '<p class="empty">No companies match.</p>'; return; }
-    box.innerHTML = `<div class="grid">${data.map(c => `
-      <a class="card" href="#/${esc(c.organisation_number)}" style="text-decoration:none;color:inherit">
-        <h3>${esc(c.name)}</h3>
-        <div class="meta">${esc(c.organisation_number)} · ${esc(c.municipality || 'Unknown town')}</div>
-        <div class="meta">${esc(c.industry_label || '')}</div>
-        <div class="meta" style="margin-top:8px">${dots(c.coverage_score)} ${Math.min(num(c.coverage_score), 5)}/5 areas</div>
-      </a>`).join('')}</div>
-      <div class="pager"><button id="prev" ${state.offset === 0 ? 'disabled' : ''}>← Previous</button>
-      <span>${state.offset + 1}–${state.offset + data.length} of ${num(meta.total)}</span>
-      <button id="next" ${meta.has_next === true ? '' : 'disabled'}>Next →</button></div>`;
-    document.getElementById('prev').onclick = () => { state.offset = Math.max(0, state.offset - PAGE); loadResults(); scrollTo(0, 0); };
-    document.getElementById('next').onclick = () => { state.offset += PAGE; loadResults(); scrollTo(0, 0); };
-  } catch (e) { if (my === reqId) box.innerHTML = `<p class="err">Could not load companies: ${esc(e.message)}</p>`; }
+    const total = num(meta.total);
+    $('count').textContent = `${total} of ${$('tiles').dataset.total || total} companies`;
+    $('range').textContent = total ? `${state.offset + 1}–${state.offset + data.length} of ${total}` : '0 results';
+    $('prev').disabled = state.offset === 0;
+    $('next').disabled = meta.has_next !== true;
+    $('list').innerHTML = data.length ? data.map(c => {
+      const s = Math.min(num(c.coverage_score), 5);
+      return `<a class="item${c.organisation_number === selected ? ' on' : ''}" href="#/${esc(c.organisation_number)}" data-org="${esc(c.organisation_number)}">
+        <span><strong>${esc(c.name)}</strong><span class="meta">${esc(c.organisation_number)} · ${esc(c.municipality || '')}</span></span>
+        <span class="pill${s === 5 ? ' full' : ''}" title="${s} of 5 data areas filled">${s}/5</span></a>`;
+    }).join('') : '<p class="empty">No companies match these filters.</p>';
+    if (!selected && data.length && matchMedia('(min-width:901px)').matches && !location.hash.match(/^#\/\d{9}$/)) location.hash = '#/' + data[0].organisation_number;
+  } catch (e) { if (my === reqId) $('list').innerHTML = `<p class="err">Could not load companies: ${esc(e.message)}</p>`; }
+}
+
+function bindFilters() {
+  let t;
+  $('q').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value.trim(); state.offset = 0; loadList(); }, 300); });
+  for (const id of ['coverage', 'sort']) $(id).addEventListener('change', e => { state[id] = e.target.value; state.offset = 0; loadList(); });
+  for (const id of ['has_website', 'has_social', 'has_news']) $(id).addEventListener('change', e => { state[id] = e.target.checked; state.offset = 0; loadList(); });
+  $('reset').onclick = () => {
+    Object.assign(state, { q: '', coverage: 'all', sort: 'name', offset: 0, has_website: false, has_social: false, has_news: false });
+    $('q').value = ''; $('coverage').value = 'all'; $('sort').value = 'name';
+    for (const id of ['has_website', 'has_social', 'has_news']) $(id).checked = false;
+    loadList();
+  };
+  $('prev').onclick = () => { state.offset = Math.max(0, state.offset - PAGE); loadList(); $('list').scrollTop = 0; };
+  $('next').onclick = () => { state.offset += PAGE; loadList(); $('list').scrollTop = 0; };
 }
 
 /* ---------- detail ---------- */
 const detail = (c, k) => c.value_details?.[k];
 const avail = (claims, f) => claims.filter(c => c.field === f && c.availability === 'available');
+const SECTIONS = [['overview', 'Overview'], ['what_it_does', 'What it does'], ['size_and_trend', 'Size and trend'], ['who_runs_it', 'Who runs it'], ['footprint', 'Footprint'], ['what_changed', 'What changed']];
 
-async function renderCompany(org) {
-  app.innerHTML = '<p class="empty">Loading profile…</p>';
+async function showCompany(org) {
+  selected = org;
+  document.querySelectorAll('.item').forEach(el => el.classList.toggle('on', el.dataset.org === org));
+  $('detail').innerHTML = '<p class="empty">Loading profile…</p>';
   let env;
   try { env = (await api('/api/v1/companies/' + encodeURIComponent(org))).data.envelope; }
-  catch (e) { app.innerHTML = `<p class="back"><a href="#/">← All companies</a></p><p class="err">${esc(e.message)}</p>`; return; }
+  catch (e) { $('detail').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (selected !== org) return;
 
   const claims = env.claims || [], ev = Object.fromEntries((env.evidence || []).map(e => [e.id, e]));
-  const srcOf = c => { const e = ev[(c.evidence_ids || [])[0]]; return e ? link(e.source_url, 'source') : ''; };
+  const srcOf = c => { const e = ev[(c.evidence_ids || [])[0]]; return e ? `<span class="src">${link(e.source_url, 'source ↗')}</span>` : ''; };
   const name = env.profile?.name || env.legal_name || org;
-  const brief = avail(claims, 'company_brief')[0]?.value?.summary;
+  const syn = env.synthesis || {};
 
   const fin = {};
   for (const c of avail(claims, 'financial_figure')) {
-    const end = detail(c, 'reporting_period')?.end; if (!end) continue;
-    (fin[end] ||= {})[detail(c, 'metric')] = c.value;
+    const end = detail(c, 'reporting_period')?.end; if (end) (fin[end] ||= {})[detail(c, 'metric')] = c.value;
   }
   const years = Object.keys(fin).sort().reverse();
   const cols = [['revenue', 'Revenue'], ['operating_result', 'Operating result'], ['annual_result', 'Annual result'], ['assets', 'Assets'], ['equity', 'Equity'], ['debt', 'Debt']];
-
   const roles = avail(claims, 'role').filter(c => !c.value?.inactive);
   const who = c => Array.isArray(c.value?.name) ? c.value.name.join(', ') : c.value?.name;
   const places = avail(claims, 'registered_workplace');
@@ -176,56 +228,61 @@ async function renderCompany(org) {
   const acts = [...avail(claims, 'dated_news'), ...avail(claims, 'dated_activity')].sort((a, b) => (detail(b, 'date') || '').localeCompare(detail(a, 'date') || ''));
   const unknown = env.unknown_areas || [];
 
-  app.innerHTML = `
-    <p class="back"><a href="#/">← All companies</a></p>
-    <div class="panel"><h1 class="title">${esc(name)}</h1>
-      <div class="meta">${esc(org)} · ${esc(env.profile?.municipality || '')} · ${esc(env.profile?.industry_label || '')}</div>
-      ${brief ? `<p>${esc(brief)}</p>` : ''}
-      ${site ? `<p>Website: ${link(site.url || 'https://' + site.value, site.value)} <span class="tag">verified</span></p>` : `<p class="meta">No verified official website was found, and the agent does not guess.</p>`}
-      ${social.length ? `<p>Social: ${social.map(c => link(c.url || 'https://' + c.value, c.value)).join(' · ')}</p>` : ''}
-    </div>
+  const sentences = SECTIONS.flatMap(([key]) => syn[key] || []);
+  const summary = sentences.length ? `<div class="summary"><h3>Summary</h3>${SECTIONS.map(([key]) => (syn[key] || []).map(s => `<p>${esc(s.statement)} ${s.source_url ? `<span class="src">${link(s.source_url, 'Source ↗')}</span>` : ''}</p>`).join('')).join('')}</div>` : '';
 
-    <div class="panel"><h2>Ask about this company</h2>
-      <div class="chips">${['What are the financials?', 'Who leads the company?', 'Where is the office?', 'Is it hiring?', 'Any recent activity?', 'What is unknown?'].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+  $('detail').innerHTML = `
+    <div class="top"><h1 class="name">${esc(name)}</h1></div>
+    <div class="meta">${esc(org)} · ${esc(env.profile?.municipality || '')} · ${esc(env.profile?.industry_label || '')}</div>
+    <p style="margin:10px 0 0">${site ? `Website: ${link(site.url || 'https://' + site.value, site.value)} <span class="tag">verified</span>` : '<span class="meta">No verified official website, and the agent does not guess.</span>'}
+      ${social.length ? ` · ${social.map(c => link(c.url || 'https://' + c.value, c.value)).join(' · ')}` : ''}</p>
+    ${summary}
+
+    <div class="sec"><h3>Ask about this company</h3>
+      <div class="chips">${['What are the financials?', 'Who leads the company?', 'Where is the office?', 'Is it hiring?', 'Any recent activity?', 'What is unknown?'].map(q => `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
       <form class="ask" id="askForm"><input id="askInput" placeholder="Ask a question…" maxlength="300" aria-label="Question"><button>Ask</button></form>
       <div id="answer" aria-live="polite"></div></div>
 
-    <div class="panel"><h2>Financials</h2>${years.length ? `<div class="scroll"><table>
+    <div class="sec"><h3>Financials</h3>${years.length ? `<div class="scroll"><table>
       <tr><th>Period end</th>${cols.map(c => `<th>${c[1]}</th>`).join('')}</tr>
       ${years.map(y => `<tr><td>${esc(y)}</td>${cols.map(c => `<td>${nok(fin[y][c[0]])}</td>`).join('')}</tr>`).join('')}
     </table></div>` : '<p class="meta">No annual accounts in the public record.</p>'}</div>
 
-    <div class="panel"><h2>Roles</h2>${roles.length ? `<ul class="plain">${roles.map(c => `<li><b>${esc(who(c))}</b> — ${esc(c.value.role)} <span class="meta">(changed ${esc(c.value.last_changed || '?')})</span></li>`).join('')}</ul>` : '<p class="meta">No roles in the public record.</p>'}</div>
+    <div class="sec"><h3>Roles</h3>${roles.length ? `<ul class="plain">${roles.map(c => `<li><b>${esc(who(c))}</b> — ${esc(c.value.role)} <span class="meta">(changed ${esc(c.value.last_changed || '?')})</span> ${srcOf(c)}</li>`).join('')}</ul>` : '<p class="meta">No roles in the public record.</p>'}</div>
 
-    <div class="panel"><h2>Workplaces</h2>${places.length ? `<ul class="plain">${places.slice(0, 6).map(c => { const a = c.value.address || {}; return `<li>${esc([...(a.adresse || []), a.postnummer, a.poststed].filter(Boolean).join(', '))} <span class="meta">${esc(c.value.name || '')}</span></li>`; }).join('')}</ul>` : '<p class="meta">No registered workplaces.</p>'}</div>
+    <div class="sec"><h3>Workplaces</h3>${places.length ? `<ul class="plain">${places.slice(0, 6).map(c => { const a = c.value.address || {}; return `<li>${esc([...(a.adresse || []), a.postnummer, a.poststed].filter(Boolean).join(', '))} <span class="meta">${esc(c.value.name || '')}</span></li>`; }).join('')}</ul>` : '<p class="meta">No registered workplaces.</p>'}</div>
 
-    <div class="panel"><h2>Hiring and activity</h2>
+    <div class="sec"><h3>Hiring and activity</h3>
       ${hiring.length ? `<ul class="plain">${hiring.map(c => `<li>${esc(typeof c.value === 'string' ? c.value : (c.value?.title || 'Hiring signal'))} ${srcOf(c)}</li>`).join('')}</ul>` : '<p class="meta">No hiring signal was verified.</p>'}
       ${acts.length ? `<ul class="plain" style="margin-top:8px">${acts.slice(0, 8).map(c => `<li>${esc(c.value)} <span class="tag">${c.field === 'dated_news' ? 'news' : 'registry'}</span> ${srcOf(c)}</li>`).join('')}</ul>` : ''}</div>
 
-    ${unknown.length ? `<div class="panel"><h2>Not established</h2><p class="meta">${esc(unknown.map(u => u.replace(/_/g, ' ')).join(', '))}. Left empty rather than inferred.</p></div>` : ''}
+    ${unknown.length ? `<div class="sec"><h3>Not established</h3><p class="meta">${esc(unknown.map(u => u.replace(/_/g, ' ')).join(', '))}. Left empty rather than inferred.</p></div>` : ''}
 
-    <div class="panel"><details><summary>${(env.evidence || []).length} evidence records</summary>
+    <div class="sec"><details><summary>${(env.evidence || []).length} evidence records</summary>
       <ul class="plain" style="margin-top:8px">${(env.evidence || []).map(e => `<li><span class="tag">${esc(e.source_class)}</span> ${link(e.source_url, e.source_url)} <span class="meta">retrieved ${esc((e.retrieved_at || '').slice(0, 10))}</span></li>`).join('')}</ul></details></div>`;
 
   const ask = async q => {
-    const box = document.getElementById('answer'); if (!q.trim()) return;
+    const box = $('answer'); if (!q.trim()) return;
     box.innerHTML = '<div class="answer">Thinking…</div>';
     try {
       const { data } = await api(`/api/v1/companies/${encodeURIComponent(org)}/answers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: q }) });
-      box.innerHTML = `<div class="answer">${esc(data.answer)}<div class="src">topic: ${esc(data.topic)}${data.sources?.length ? ' · sources: ' + data.sources.map(s => link(s.url, s.source_class)).join(', ') : ''}</div></div>`;
+      box.innerHTML = `<div class="answer">${esc(data.answer)}<div class="meta" style="margin-top:6px">topic: ${esc(data.topic)}${data.sources?.length ? ' · sources: ' + data.sources.map(s => link(s.url, s.source_class)).join(', ') : ''}</div></div>`;
     } catch (e) { box.innerHTML = `<div class="answer err">${esc(e.message)}</div>`; }
   };
-  document.querySelectorAll('.chips button').forEach(b => b.onclick = () => { document.getElementById('askInput').value = b.dataset.q; ask(b.dataset.q); });
-  document.getElementById('askForm').onsubmit = e => { e.preventDefault(); ask(document.getElementById('askInput').value); };
+  document.querySelectorAll('.chips button').forEach(b => b.onclick = () => { $('askInput').value = b.dataset.q; ask(b.dataset.q); });
+  $('askForm').onsubmit = e => { e.preventDefault(); ask($('askInput').value); };
+  if (!matchMedia('(min-width:901px)').matches) $('detail').scrollIntoView({ behavior: 'smooth' });
 }
 
 function route() {
   const m = location.hash.match(/^#\/(\d{9})$/);
-  m ? renderCompany(m[1]) : renderList();
+  if (m) showCompany(m[1]);
 }
+
+bindFilters();
 addEventListener('hashchange', route);
-route();
+loadStats();
+loadList().then(route);
 </script>
 </body>
 </html>

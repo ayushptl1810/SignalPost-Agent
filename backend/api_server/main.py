@@ -78,16 +78,33 @@ def health(request: Request) -> dict[str, Any]:
         return JSONResponse({"status": "degraded", "database": "unavailable"}, status_code=503)
 
 
+@app.get("/api/v1/stats")
+def stats(request: Request) -> dict[str, Any]:
+    return {"data": _database(request).stats()}
+
+
 @app.get("/api/v1/companies")
 def list_companies(
     request: Request,
     q: str | None = Query(default=None, max_length=120),
     coverage: str = Query(default="all", pattern="^(all|complete|review)$"),
     sort: str = Query(default="complete", pattern="^(complete|name|recent)$"),
-    limit: int = Query(default=50, ge=1, le=100),
+    limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=1_000_000),
+    has_website: bool = False,
+    has_social: bool = False,
+    has_news: bool = False,
+    has_hiring: bool = False,
+    include_envelope: bool = False,
 ) -> dict[str, Any]:
-    rows, total = _database(request).list_companies(query=q.strip() if q else None, coverage=coverage, sort=sort, limit=limit, offset=offset)
+    has = tuple(
+        field
+        for field, wanted in (("official_website", has_website), ("social_profile", has_social), ("dated_news", has_news), ("hiring_signal", has_hiring))
+        if wanted
+    )
+    rows, total = _database(request).list_companies(
+        query=q.strip() if q else None, coverage=coverage, sort=sort, limit=limit, offset=offset, has=has, include_envelope=include_envelope
+    )
     data = [{
         "organisation_number": row["organisation_number"],
         "name": row["name"],
@@ -97,7 +114,7 @@ def list_companies(
         "coverage_score": row["coverage_score"],
         "latest_run_id": row["latest_run_id"],
         "latest_checked": row["latest_checked"],
-        "envelope": row["latest_envelope"],
+        **({"envelope": row["latest_envelope"]} if include_envelope else {}),
     } for row in rows]
     return {"data": data, "meta": {"total": total, "limit": limit, "offset": offset, "has_next": offset + len(data) < total}}
 
