@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SignalPost — evidence-first company research</title>
+<meta name="description" content="Browse evidence-backed profiles of Norwegian companies, served live from a FastAPI + Postgres backend.">
+<style>
+:root{--bg:#0e1116;--panel:#161b22;--line:#262d38;--text:#e6e9ef;--muted:#8b95a5;--accent:#5eead4;--warn:#f5b86b;--radius:10px}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--panel:#fff;--line:#e2e5ea;--text:#171a21;--muted:#5d6675;--accent:#0f766e;--warn:#b45309}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:var(--accent)}
+header{max-width:1100px;margin:0 auto;padding:28px 20px 8px}
+h1{margin:0;font-size:26px;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:6px 0 0;max-width:70ch}
+#status{display:inline-flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;color:var(--muted)}
+#status i{width:8px;height:8px;border-radius:50%;background:var(--warn)}
+#status.ok i{background:#34d399}
+main{max-width:1100px;margin:0 auto;padding:12px 20px 60px}
+.controls{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+input,select,button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+input[type=search]{flex:1 1 260px}
+button{cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px;text-align:left;display:block;width:100%}
+.card:hover{border-color:var(--accent)}
+.card h3{margin:0 0 2px;font-size:16px}
+.meta{color:var(--muted);font-size:13px}
+.dots{display:inline-flex;gap:3px;vertical-align:middle;margin-right:6px}
+.dots b{width:8px;height:8px;border-radius:50%;background:var(--line)}
+.dots b.on{background:var(--accent)}
+.pager{display:flex;justify-content:space-between;align-items:center;margin:18px 0;color:var(--muted)}
+.back{margin:8px 0 14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:14px}
+.panel h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.title{font-size:24px;margin:0}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+.scroll{overflow-x:auto}
+ul.plain{list-style:none;margin:0;padding:0}
+ul.plain li{padding:6px 0;border-bottom:1px solid var(--line)}
+ul.plain li:last-child{border:0}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.chips button{border-radius:999px;font-size:13px;padding:6px 12px}
+.ask{display:flex;gap:8px}
+.ask input{flex:1}
+.answer{margin-top:12px;padding:12px;border-left:3px solid var(--accent);background:var(--bg);border-radius:6px}
+.src{font-size:13px;color:var(--muted);margin-top:6px}
+.tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin-left:6px}
+.empty,.err{color:var(--muted);padding:30px 0;text-align:center}
+.err{color:var(--warn)}
+footer{max-width:1100px;margin:0 auto;padding:0 20px 40px;color:var(--muted);font-size:13px}
+details summary{cursor:pointer;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>SignalPost</h1>
+  <p class="sub">Evidence-first profiles of Norwegian companies. Every fact is tied to a public source, and the agent abstains when the record has nothing. This page calls a live FastAPI + Postgres backend.</p>
+  <div id="status"><i></i><span>Connecting to API…</span></div>
+</header>
+<main id="app"></main>
+<footer>
+  Data: Brønnøysund registers (NLOD), NAV public feed, company websites. Demo of a 100-company batch run, not live crawling.
+  · <a id="docs" target="_blank" rel="noopener">API docs</a>
+  · <a href="https://github.com/ayushptl1810/SignalPost-Agent" target="_blank" rel="noopener">Source</a>
+</footer>
+<script>
+const API = (new URLSearchParams(location.search).get('api') || 'https://signalpost-api.onrender.com').replace(/\/$/, '');
+const PAGE = 12;
+const app = document.getElementById('app');
+const state = { q: '', coverage: 'all', sort: 'complete', offset: 0 };
+document.getElementById('docs').href = API + '/docs';
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : null;
+const link = (u, text) => safeUrl(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(text || u)}</a>` : esc(text || '');
+const nok = v => typeof v === 'number' ? 'NOK ' + Math.round(v).toLocaleString('en-GB') : '—';
+
+async function api(path, opts) {
+  const status = document.getElementById('status');
+  const slow = setTimeout(() => { status.classList.remove('ok'); status.lastChild.textContent = 'Waking the free-tier API, this can take up to a minute…'; }, 3000);
+  try {
+    const res = await fetch(API + path, opts);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body?.detail?.message || `HTTP ${res.status}`);
+    status.classList.add('ok'); status.lastChild.textContent = 'API connected';
+    return body;
+  } finally { clearTimeout(slow); }
+}
+
+function dots(n) { return `<span class="dots" title="${n} of 5 areas covered">${[1,2,3,4,5].map(i => `<b class="${i <= n ? 'on' : ''}"></b>`).join('')}</span>`; }
+
+/* ---------- list ---------- */
+function renderList() {
+  app.innerHTML = `
+    <div class="controls">
+      <input id="q" type="search" placeholder="Search name, org number, town or industry" value="${esc(state.q)}" aria-label="Search companies">
+      <select id="coverage" aria-label="Coverage filter">
+        <option value="all">All coverage</option><option value="complete">Complete (5/5)</option><option value="review">Needs review (&lt;3)</option>
+      </select>
+      <select id="sort" aria-label="Sort">
+        <option value="complete">Most complete</option><option value="name">Name A–Z</option><option value="recent">Recently updated</option>
+      </select>
+    </div>
+    <div id="results"><p class="empty">Loading…</p></div>`;
+  document.getElementById('coverage').value = state.coverage;
+  document.getElementById('sort').value = state.sort;
+  let t;
+  document.getElementById('q').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value; state.offset = 0; loadResults(); }, 300); });
+  for (const id of ['coverage', 'sort']) document.getElementById(id).addEventListener('change', e => { state[id] = e.target.value; state.offset = 0; loadResults(); });
+  loadResults();
+}
+
+let reqId = 0;
+async function loadResults() {
+  const my = ++reqId, box = document.getElementById('results');
+  const qs = new URLSearchParams({ coverage: state.coverage, sort: state.sort, limit: PAGE, offset: state.offset });
+  if (state.q) qs.set('q', state.q);
+  try {
+    const { data, meta } = await api('/api/v1/companies?' + qs);
+    if (my !== reqId) return;
+    if (!data.length) { box.innerHTML = '<p class="empty">No companies match.</p>'; return; }
+    box.innerHTML = `<div class="grid">${data.map(c => `
+      <a class="card" href="#/${esc(c.organisation_number)}" style="text-decoration:none;color:inherit">
+        <h3>${esc(c.name)}</h3>
+        <div class="meta">${esc(c.organisation_number)} · ${esc(c.municipality || 'Unknown town')}</div>
+        <div class="meta">${esc(c.industry_label || '')}</div>
+        <div class="meta" style="margin-top:8px">${dots(c.coverage_score)} ${c.coverage_score}/5 areas</div>
+      </a>`).join('')}</div>
+      <div class="pager"><button id="prev" ${state.offset === 0 ? 'disabled' : ''}>← Previous</button>
+      <span>${state.offset + 1}–${state.offset + data.length} of ${meta.total}</span>
+      <button id="next" ${meta.has_next ? '' : 'disabled'}>Next →</button></div>`;
+    document.getElementById('prev').onclick = () => { state.offset = Math.max(0, state.offset - PAGE); loadResults(); scrollTo(0, 0); };
+    document.getElementById('next').onclick = () => { state.offset += PAGE; loadResults(); scrollTo(0, 0); };
+  } catch (e) { if (my === reqId) box.innerHTML = `<p class="err">Could not load companies: ${esc(e.message)}</p>`; }
+}
+
+/* ---------- detail ---------- */
+const detail = (c, k) => c.value_details?.[k];
+const avail = (claims, f) => claims.filter(c => c.field === f && c.availability === 'available');
+
+async function renderCompany(org) {
+  app.innerHTML = '<p class="empty">Loading profile…</p>';
+  let env;
+  try { env = (await api('/api/v1/companies/' + encodeURIComponent(org))).data.envelope; }
+  catch (e) { app.innerHTML = `<p class="back"><a href="#/">← All companies</a></p><p class="err">${esc(e.message)}</p>`; return; }
+
+  const claims = env.claims || [], ev = Object.fromEntries((env.evidence || []).map(e => [e.id, e]));
+  const srcOf = c => { const e = ev[(c.evidence_ids || [])[0]]; return e ? link(e.source_url, 'source') : ''; };
+  const name = env.profile?.name || env.legal_name || org;
+  const brief = avail(claims, 'company_brief')[0]?.value?.summary;
+
+  const fin = {};
+  for (const c of avail(claims, 'financial_figure')) {
+    const end = detail(c, 'reporting_period')?.end; if (!end) continue;
+    (fin[end] ||= {})[detail(c, 'metric')] = c.value;
+  }
+  const years = Object.keys(fin).sort().reverse();
+  const cols = [['revenue', 'Revenue'], ['operating_result', 'Operating result'], ['annual_result', 'Annual result'], ['assets', 'Assets'], ['equity', 'Equity'], ['debt', 'Debt']];
+
+  const roles = avail(claims, 'role').filter(c => !c.value?.inactive);
+  const who = c => Array.isArray(c.value?.name) ? c.value.name.join(', ') : c.value?.name;
+  const places = avail(claims, 'registered_workplace');
+  const site = avail(claims, 'official_website')[0], social = avail(claims, 'social_profile');
+  const hiring = avail(claims, 'hiring_signal');
+  const acts = [...avail(claims, 'dated_news'), ...avail(claims, 'dated_activity')].sort((a, b) => (detail(b, 'date') || '').localeCompare(detail(a, 'date') || ''));
+  const unknown = env.unknown_areas || [];
+
+  app.innerHTML = `
+    <p class="back"><a href="#/">← All companies</a></p>
+    <div class="panel"><h1 class="title">${esc(name)}</h1>
+      <div class="meta">${esc(org)} · ${esc(env.profile?.municipality || '')} · ${esc(env.profile?.industry_label || '')}</div>
+      ${brief ? `<p>${esc(brief)}</p>` : ''}
+      ${site ? `<p>Website: ${link(site.url || 'https://' + site.value, site.value)} <span class="tag">verified</span></p>` : `<p class="meta">No verified official website was found, and the agent does not guess.</p>`}
+      ${social.length ? `<p>Social: ${social.map(c => link(c.url || 'https://' + c.value, c.value)).join(' · ')}</p>` : ''}
+    </div>
+
+    <div class="panel"><h2>Ask about this company</h2>
+      <div class="chips">${['What are the financials?', 'Who leads the company?', 'Where is the office?', 'Is it hiring?', 'Any recent activity?', 'What is unknown?'].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      <form class="ask" id="askForm"><input id="askInput" placeholder="Ask a question…" maxlength="300" aria-label="Question"><button>Ask</button></form>
+      <div id="answer" aria-live="polite"></div></div>
+
+    <div class="panel"><h2>Financials</h2>${years.length ? `<div class="scroll"><table>
+      <tr><th>Period end</th>${cols.map(c => `<th>${c[1]}</th>`).join('')}</tr>
+      ${years.map(y => `<tr><td>${esc(y)}</td>${cols.map(c => `<td>${nok(fin[y][c[0]])}</td>`).join('')}</tr>`).join('')}
+    </table></div>` : '<p class="meta">No annual accounts in the public record.</p>'}</div>
+
+    <div class="panel"><h2>Roles</h2>${roles.length ? `<ul class="plain">${roles.map(c => `<li><b>${esc(who(c))}</b> — ${esc(c.value.role)} <span class="meta">(changed ${esc(c.value.last_changed || '?')})</span></li>`).join('')}</ul>` : '<p class="meta">No roles in the public record.</p>'}</div>
+
+    <div class="panel"><h2>Workplaces</h2>${places.length ? `<ul class="plain">${places.slice(0, 6).map(c => { const a = c.value.address || {}; return `<li>${esc([...(a.adresse || []), a.postnummer, a.poststed].filter(Boolean).join(', '))} <span class="meta">${esc(c.value.name || '')}</span></li>`; }).join('')}</ul>` : '<p class="meta">No registered workplaces.</p>'}</div>
+
+    <div class="panel"><h2>Hiring and activity</h2>
+      ${hiring.length ? `<ul class="plain">${hiring.map(c => `<li>${esc(typeof c.value === 'string' ? c.value : (c.value?.title || 'Hiring signal'))} ${srcOf(c)}</li>`).join('')}</ul>` : '<p class="meta">No hiring signal was verified.</p>'}
+      ${acts.length ? `<ul class="plain" style="margin-top:8px">${acts.slice(0, 8).map(c => `<li>${esc(c.value)} <span class="tag">${c.field === 'dated_news' ? 'news' : 'registry'}</span> ${srcOf(c)}</li>`).join('')}</ul>` : ''}</div>
+
+    ${unknown.length ? `<div class="panel"><h2>Not established</h2><p class="meta">${esc(unknown.map(u => u.replace(/_/g, ' ')).join(', '))}. Left empty rather than inferred.</p></div>` : ''}
+
+    <div class="panel"><details><summary>${(env.evidence || []).length} evidence records</summary>
+      <ul class="plain" style="margin-top:8px">${(env.evidence || []).map(e => `<li><span class="tag">${esc(e.source_class)}</span> ${link(e.source_url, e.source_url)} <span class="meta">retrieved ${esc((e.retrieved_at || '').slice(0, 10))}</span></li>`).join('')}</ul></details></div>`;
+
+  const ask = async q => {
+    const box = document.getElementById('answer'); if (!q.trim()) return;
+    box.innerHTML = '<div class="answer">Thinking…</div>';
+    try {
+      const { data } = await api(`/api/v1/companies/${encodeURIComponent(org)}/answers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: q }) });
+      box.innerHTML = `<div class="answer">${esc(data.answer)}<div class="src">topic: ${esc(data.topic)}${data.sources?.length ? ' · sources: ' + data.sources.map(s => link(s.url, s.source_class)).join(', ') : ''}</div></div>`;
+    } catch (e) { box.innerHTML = `<div class="answer err">${esc(e.message)}</div>`; }
+  };
+  document.querySelectorAll('.chips button').forEach(b => b.onclick = () => { document.getElementById('askInput').value = b.dataset.q; ask(b.dataset.q); });
+  document.getElementById('askForm').onsubmit = e => { e.preventDefault(); ask(document.getElementById('askInput').value); };
+}
+
+function route() {
+  const m = location.hash.match(/^#\/(\d{9})$/);
+  m ? renderCompany(m[1]) : renderList();
+}
+addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>
