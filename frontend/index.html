@@ -71,7 +71,10 @@ details summary{cursor:pointer;color:var(--muted)}
   · <a href="https://github.com/ayushptl1810/SignalPost-Agent" target="_blank" rel="noopener">Source</a>
 </footer>
 <script>
-const API = (new URLSearchParams(location.search).get('api') || 'https://signalpost-api.onrender.com').replace(/\/$/, '');
+// Only these origins are accepted; ?api= is for local development and cannot point anywhere else.
+const ALLOWED_API = ['https://signalpost-api.onrender.com', 'http://localhost:8000', 'http://127.0.0.1:8000'];
+const requested = (new URLSearchParams(location.search).get('api') || '').replace(/\/$/, '');
+const API = ALLOWED_API.includes(requested) ? requested : ALLOWED_API[0];
 const PAGE = 12;
 const app = document.getElementById('app');
 const state = { q: '', coverage: 'all', sort: 'complete', offset: 0 };
@@ -94,7 +97,8 @@ async function api(path, opts) {
   } finally { clearTimeout(slow); }
 }
 
-function dots(n) { return `<span class="dots" title="${n} of 5 areas covered">${[1,2,3,4,5].map(i => `<b class="${i <= n ? 'on' : ''}"></b>`).join('')}</span>`; }
+const num = v => Math.max(0, Math.min(Number.parseInt(v, 10) || 0, 1e9));
+function dots(n) { n = Math.min(num(n), 5); return`<span class="dots" title="${n} of 5 areas covered">${[1,2,3,4,5].map(i => `<b class="${i <= n ? 'on' : ''}"></b>`).join('')}</span>`; }
 
 /* ---------- list ---------- */
 function renderList() {
@@ -131,11 +135,11 @@ async function loadResults() {
         <h3>${esc(c.name)}</h3>
         <div class="meta">${esc(c.organisation_number)} · ${esc(c.municipality || 'Unknown town')}</div>
         <div class="meta">${esc(c.industry_label || '')}</div>
-        <div class="meta" style="margin-top:8px">${dots(c.coverage_score)} ${c.coverage_score}/5 areas</div>
+        <div class="meta" style="margin-top:8px">${dots(c.coverage_score)} ${Math.min(num(c.coverage_score), 5)}/5 areas</div>
       </a>`).join('')}</div>
       <div class="pager"><button id="prev" ${state.offset === 0 ? 'disabled' : ''}>← Previous</button>
-      <span>${state.offset + 1}–${state.offset + data.length} of ${meta.total}</span>
-      <button id="next" ${meta.has_next ? '' : 'disabled'}>Next →</button></div>`;
+      <span>${state.offset + 1}–${state.offset + data.length} of ${num(meta.total)}</span>
+      <button id="next" ${meta.has_next === true ? '' : 'disabled'}>Next →</button></div>`;
     document.getElementById('prev').onclick = () => { state.offset = Math.max(0, state.offset - PAGE); loadResults(); scrollTo(0, 0); };
     document.getElementById('next').onclick = () => { state.offset += PAGE; loadResults(); scrollTo(0, 0); };
   } catch (e) { if (my === reqId) box.innerHTML = `<p class="err">Could not load companies: ${esc(e.message)}</p>`; }
