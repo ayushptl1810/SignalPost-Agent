@@ -46,3 +46,16 @@ def test_organisation_numbers_are_checksum_validated() -> None:
         _org_or_422("123456789")
     assert error.value.status_code == 422
 
+
+
+def test_coverage_score_counts_areas_in_hybrid_and_legacy_envelopes() -> None:
+    from api_server.db import _coverage_score
+
+    def claim(field: str, availability: str = "available") -> dict:
+        return {"field": field, "availability": availability}
+
+    hybrid = {"claims": [claim("legal_name"), claim("financial_figure"), claim("financial_figure"), claim("role"), claim("official_website"), claim("dated_news")]}
+    assert _coverage_score(hybrid) == 5
+    assert _coverage_score({"claims": [claim("legal_name"), claim("role", "not_available")]}) == 1
+    assert _coverage_score({"claims": [claim("legal_identity"), claim("leadership")]}) == 2
+    assert _coverage_score({}) == 0

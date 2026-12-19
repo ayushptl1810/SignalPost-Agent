@@ -64,12 +64,23 @@ def _profile_value(envelope: dict[str, Any], key: str) -> Any:
     return profile.get(key) if isinstance(profile, dict) else None
 
 
+# Five coverage areas; each counts once if any of its claim fields is available.
+# Legacy field names are kept so starter-shaped envelopes still score.
+_COVERAGE_AREAS = (
+    {"legal_name", "legal_identity"},
+    {"financial_figure", "latest_annual_accounts"},
+    {"role", "leadership"},
+    {"official_website", "social_profile", "company_profiles"},
+    {"hiring_signal", "hiring", "dated_news", "dated_activity"},
+)
+
+
 def _coverage_score(envelope: dict[str, Any]) -> int:
     claims = envelope.get("claims")
     if not isinstance(claims, list):
         return 0
-    fields = {"legal_identity", "latest_annual_accounts", "leadership", "company_profiles", "hiring"}
-    return sum(1 for claim in claims if isinstance(claim, dict) and claim.get("field") in fields and claim.get("availability") == "available")
+    available = {c.get("field") for c in claims if isinstance(c, dict) and c.get("availability") == "available"}
+    return sum(1 for area in _COVERAGE_AREAS if area & available)
 
 
 def _timestamp(value: Any) -> Any:
