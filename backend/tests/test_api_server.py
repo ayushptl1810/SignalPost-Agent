@@ -59,3 +59,39 @@ def test_coverage_score_counts_areas_in_hybrid_and_legacy_envelopes() -> None:
     assert _coverage_score({"claims": [claim("legal_name"), claim("role", "not_available")]}) == 1
     assert _coverage_score({"claims": [claim("legal_identity"), claim("leadership")]}) == 2
     assert _coverage_score({}) == 0
+
+
+def _hybrid_envelope() -> dict:
+    def c(field, value, details=None, availability="available"):
+        return {"field": field, "value": value, "availability": availability, "evidence_ids": ["ev-1"], "value_details": details or {}}
+
+    def fig(metric, value, end):
+        return c("financial_figure", value, {"metric": metric, "reporting_period": {"end": end}})
+
+    return {
+        "organisation_number": "933989208",
+        "run": {"run_id": "r1"},
+        "profile": {"name": "TEST AS"},
+        "evidence": [{"id": "ev-1", "source_url": "https://data.brreg.no/x", "source_class": "official_registry", "retrieved_at": "2026-01-01"}],
+        "claims": [
+            fig("revenue", 100.0, "2023-12-31"), fig("revenue", 900.0, "2024-12-31"), fig("annual_result", 5.0, "2024-12-31"),
+            c("role", {"name": "Ola Nordmann", "role": "Styrets leder", "inactive": False}),
+            c("role", {"name": ["BORI BBL"], "role": "Regnskapsfører", "inactive": False}),
+            c("registered_workplace", {"address": {"adresse": ["Gata 1"], "poststed": "OSLO", "kommune": "OSLO"}}),
+            c("hiring_signal", None, availability="not_available"),
+            c("dated_activity", "company founded (2020-01-01)", {"date": "2020-01-01"}),
+            c("dated_news", "Big news (2025-05-05)", {"date": "2025-05-05"}),
+        ],
+    }
+
+
+def test_answers_read_hybrid_claims() -> None:
+    env = _hybrid_envelope()
+    fin = answer_question("What are the financials?", env)
+    assert "2024-12-31" in fin["answer"] and "NOK 900" in fin["answer"] and "NOK 100" not in fin["answer"]
+    assert fin["sources"]
+    lead = answer_question("Who is the leader?", env)["answer"]
+    assert "Ola Nordmann (Styrets leder)" in lead and "BORI BBL" in lead
+    assert "Gata 1" in answer_question("Where is the office?", env)["answer"]
+    assert "No current hiring roles" in answer_question("Are they hiring?", env)["answer"]
+    assert "Big news" in answer_question("Any recent news?", env)["answer"]

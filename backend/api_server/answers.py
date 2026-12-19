@@ -40,10 +40,97 @@ def _sources(envelope: dict[str, Any], claim: dict[str, Any] | None) -> list[dic
     ]
 
 
+def _available(envelope: dict[str, Any], *fields: str) -> tuple[list[dict[str, Any]], bool]:
+    """Available claims for the given fields, and whether any such claim exists at all.
+
+    Hybrid envelopes repeat a field once per fact (many ``financial_figure`` or ``role``
+    claims), so the one-claim-per-field map used for the legacy shape cannot read them.
+    """
+    every = [c for c in envelope.get("claims", []) if isinstance(c, dict) and c.get("field") in fields]
+    return [c for c in every if c.get("availability") == "available"], bool(every)
+
+
+def _hybrid_answer(topic: str, envelope: dict[str, Any], name: str) -> tuple[str, dict[str, Any] | None] | None:
+    """Answer from hybrid-shaped claims; None when the envelope has no hybrid claims for the topic."""
+    if topic == "financials":
+        found, present = _available(envelope, "financial_figure")
+        if not present:
+            return None
+        if not found:
+            return f"The latest annual accounts are not available in the current public record for {name}.", None
+        end = lambda c: str(_record(_record(c.get("value_details")).get("reporting_period")).get("end") or "")
+        latest = max(end(c) for c in found)
+        rows = [c for c in found if end(c) == latest]
+        by_metric = {_record(c.get("value_details")).get("metric"): c.get("value") for c in rows}
+        return (
+            f"{name}'s latest reported accounts cover the period ending {latest or 'the latest reported period'}. "
+            f"Revenue: {_money(by_metric.get('revenue'))}; annual result: {_money(by_metric.get('annual_result'))}; "
+            f"assets: {_money(by_metric.get('assets'))}; debt: {_money(by_metric.get('debt'))}.",
+            rows[0],
+        )
+
+    if topic == "leadership":
+        found, present = _available(envelope, "role")
+        if not present:
+            return None
+        found = [c for c in found if not _record(c.get("value")).get("inactive")]
+        if not found:
+            return f"Leadership is not available in the current public record for {name}.", None
+        def label(claim: dict[str, Any]) -> str:
+            value = _record(claim.get("value"))
+            who = value.get("name")
+            who = ", ".join(str(x) for x in who) if isinstance(who, list) else _text(who)
+            return f"{who} ({_text(value.get('role'))})"
+        return f"The public record lists these roles for {name}: {', '.join(label(c) for c in found[:6])}.", found[0]
+
+    if topic == "hiring":
+        found, present = _available(envelope, "hiring_signal")
+        if not present:
+            return None
+        if not found:
+            return f"No current hiring roles were found for {name} in the checked public sources.", None
+        titles = [
+            _text(_record(c.get("value")).get("title") or _record(c.get("value")).get("position"), "")
+            or (c.get("value") if isinstance(c.get("value"), str) else "")
+            for c in found
+        ]
+        roles = ", ".join(t for t in titles[:5] if t) or "see the cited sources"
+        return f"The checked public sources list {len(found)} hiring signal(s) for {name}. Roles include: {roles}.", found[0]
+
+    if topic == "location":
+        found, present = _available(envelope, "registered_workplace")
+        if not present:
+            return None
+        if not found:
+            return f"Registered workplaces are not available in the current public record for {name}.", None
+        addresses = []
+        for claim in found[:5]:
+            address = _record(_record(claim.get("value")).get("address"))
+            parts = [", ".join(str(x) for x in address.get("adresse", []) if x), _text(address.get("poststed"), ""), _text(address.get("kommune"), "")]
+            addresses.append(" · ".join(x for x in parts if x))
+        return f"The registry lists {name} at: {'; '.join(a for a in addresses if a)}.", found[0]
+
+    if topic == "activity":
+        found, present = _available(envelope, "dated_news", "dated_activity")
+        if not present:
+            return None
+        if not found:
+            return f"No dated public activity was found for {name} in the checked sources.", None
+        date = lambda c: str(_record(c.get("value_details")).get("date") or "")
+        latest = max(found, key=date)
+        return f"The latest dated public activity found for {name} is {_text(latest.get('value') if isinstance(latest.get('value'), str) else None)}.", latest
+
+    return None
+
+
 def _answer_for_topic(topic: str, envelope: dict[str, Any], claims: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
     profile = _record(envelope.get("profile"))
     name = _text(profile.get("name"), str(envelope.get("organisation_number", "the company")))
     claim: dict[str, Any] | None = None
+
+    hybrid = _hybrid_answer(topic, envelope, name)
+    if hybrid is not None:
+        return hybrid
 
     if topic == "financials":
         claim = claims.get("latest_annual_accounts")
@@ -109,7 +196,7 @@ def _answer_for_topic(topic: str, envelope: dict[str, Any], claims: dict[str, di
     value = _record(claim.get("value") if claim else None)
     if claim and claim.get("availability") == "available":
         return _text(value.get("summary"), f"The checked record identifies {name} but does not provide a fuller brief."), claim
-    industry = _record(claims.get("legal_identity", {}).get("value")).get("naeringskode1.beskrivelse")
+    industry = _record(claims.get("legal_identity", {}).get("value")).get("naeringskode1.beskrivelse") or profile.get("industry_label")
     municipality = _text(profile.get("municipality"), "an unavailable municipality")
     return f"{name} is registered in {municipality}. Industry: {_text(industry)}.", claims.get("legal_identity")
 
