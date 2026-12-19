@@ -1,204 +1,134 @@
-To view results: open `backend/out/viewer.html` (or `backend/submission/smoke-100/viewer.html`).
+# SignalPost
 
-# Signalpost reference agent
+**An evidence-first research agent for Norwegian companies.** Give it an organisation number and it returns a profile where every fact carries its source and retrieval time, and where anything it cannot verify is reported as *not available* instead of guessed.
 
-This repository is a reproducible, evidence-first runner for the Signalpost
-company-research challenge. The organisation number from the Brønnøysund
-registry is the identity anchor. Website discovery publishes only after the
-existing identity, first-party, different-organisation-number and public-URL
-checks pass.
+|  |  |
+| --- | --- |
+| **Live demo** | https://signalpost-eight.vercel.app |
+| **API + docs** | https://signalpost-api.onrender.com/docs |
 
-**Layout:** the agent lives in [`backend/`](backend/). Run every command below
-from that directory (`cd backend`). The repository root holds project notes.
+> The API runs on a free tier and sleeps when idle, so the first request after a pause can take up to a minute. The page tells you when it is waking the API.
 
-## Starter-shaped run
+## What it does
 
-Python 3.12.x and `uv` are required. The evaluator supplies the organisation
-list; a local run uses the frozen Brreg bulk snapshot and the dated parent-keyed
-NAV index committed under `backend/data/`.
+For each company the agent builds one JSON envelope:
+
+- **Registry facts** from Brønnøysund open data: legal form, industry, annual accounts, roles, group links, registered workplaces.
+- **Four web signals**, each only published when it passes identity checks: the **official website**, **social profiles**, **hiring signals** (company career pages plus the NAV public job feed) and **dated news**.
+- **A short sourced summary** in plain English, built deterministically from the verified claims. No LLM is involved anywhere.
+- **Evidence for every claim**: source URL, source class, retrieval time and a content hash.
+
+It was built for the Signalpost company-research challenge, where precision matters as much as recall. The design consequence is that the agent prefers to say "not found" over publishing a wrong match.
+
+## The demo
+
+The live page runs against a Postgres-backed API holding 1,101 pre-researched companies.
+
+- **Look up** a company by organisation number, or pick one of the demo companies.
+- **Browse and filter** the index: search, coverage, has website / social / news / hiring.
+- **Ask** a question about a company (financials, leadership, location, hiring, activity, what is unknown). Answers come from the stored claims and cite their sources.
+- **Replay the run.** Selecting a company streams, over server-sent events, the steps the agent took: each line is a real source it fetched, with the original timing compressed. It is a replay of a recorded run, not a live crawl, and the page says so.
+
+The public demo does not crawl on demand. A single run takes roughly a minute and about 600 MB of memory, so live runs are done locally (below).
+
+## Architecture
+
+```
+Brønnøysund · NAV feed · company sites · news RSS
+                    │
+          agent  (backend/src, scripts/run)        batch CLI, checkpoint/resume
+                    │  JSONL envelopes
+                    ▼
+        Postgres (Neon)  ◄── import_artifact
+                    │
+        FastAPI  (backend/api_server)              Render
+                    │  REST + SSE
+                    ▼
+        static frontend  (frontend/index.html)     Vercel
+```
+
+| Part | Where | Notes |
+| --- | --- | --- |
+| Agent | `backend/src/norway_company_agent`, `backend/scripts` | Python 3.12, `uv`. Discovery, identity gates, extraction, envelopes. |
+| API | `backend/api_server` | FastAPI, psycopg pool, read-only public routes; refresh is token-gated. |
+| Frontend | `frontend/index.html` | One file, no build step, vanilla JS. |
+| Tests | `backend/tests` | pytest, around 970 tests. |
+
+## How it avoids wrong answers
+
+- **The organisation number is the identity anchor.** A website is published only if the page proves it belongs to *that* organisation (own number, registered address or name and postcode rules), not just a similar name.
+- **Directory, franchise, group and related-company pages are evidence but never an exact-company claim.**
+- **News must match the company, not its namesake.** Matches are checked against the registered legal form, place, region and other companies that share the name. In a hand audit of 100 published news items from a 999-company run, none was attached to the wrong company.
+- **Every outbound request is guarded:** public HTTP(S) targets only, redirects checked for SSRF, robots.txt honoured, one request per second per host, `Retry-After` respected.
+- **Absence is never proof.** A missing website is reported as not found, not as "this company has no website".
+
+## API
+
+Base URL: `https://signalpost-api.onrender.com`. Interactive docs at `/docs`.
+
+```bash
+# headline counts
+curl https://signalpost-api.onrender.com/api/v1/stats
+
+# search and filter (q, coverage, sort, has_website, has_social, has_news, has_hiring)
+curl 'https://signalpost-api.onrender.com/api/v1/companies?has_hiring=true&limit=5'
+
+# full profile with claims, evidence and the sourced summary
+curl https://signalpost-api.onrender.com/api/v1/companies/923609016
+
+# ask a question; the answer cites its sources
+curl -X POST https://signalpost-api.onrender.com/api/v1/companies/923609016/answers \
+  -H 'content-type: application/json' -d '{"question":"Who leads the company?"}'
+
+# replay the recorded run as server-sent events
+curl -N https://signalpost-api.onrender.com/api/v1/companies/923609016/trace
+```
+
+`POST /api/v1/companies/{org}/refresh` re-runs the agent for one company and needs an `X-Admin-Token`. It is not usable on the public deployment, which does not have the registry file a run needs.
+
+## Run it yourself
+
+Requires Python 3.12 and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 cd backend
 uv sync
-uv run python scripts/run/run_competition_batch.py \
-  --organisations <organisations.jsonl> \
-  --bulk data/brreg-enheter.csv \
-  --profiles-output out/profiles.jsonl \
-  --output out/envelopes.jsonl \
-  --report out/run-report.json \
-  --run-id local-001 \
-  --expected-count 100 \
-  --discovery g4 \
-  --envelope-shape starter
+
+# research companies from a list of organisation numbers (one JSON object per line)
+uv run python scripts/run/run_competition_batch.py --organisations organisations.jsonl
 ```
 
-Minimal pasteable command (the evaluator supplies the batch; every other option has a default: outputs go to `out/`, the run id is a timestamp, the expected count is whatever the batch file contains, and the Brreg registry snapshot is downloaded from Brreg open data when `--bulk` / `SIGNALPOST_REGISTRY_SNAPSHOT` is not provided):
+The first run downloads the Brønnøysund bulk file (about 150 MB). Outputs go to `backend/out/`, including a self-contained `viewer.html`. All flags and the output contract are documented in [`backend/RUNNING.md`](backend/RUNNING.md) and [`backend/OUTPUT_CONTRACT.md`](backend/OUTPUT_CONTRACT.md).
 
-```bash
-cd backend && uv sync && uv run python scripts/run/run_competition_batch.py --organisations <organisations.jsonl>
-```
-
-Pasteable single-line command with every option spelled out:
-
-```bash
-cd backend && uv run python scripts/run/run_competition_batch.py --organisations <organisations.jsonl> --bulk data/brreg-enheter.csv --profiles-output out/profiles.jsonl --output out/envelopes.jsonl --report out/run-report.json --run-id local-001 --expected-count 100 --discovery g4
-```
-
-The command emits one starter-shaped terminal envelope per input, an ordered
-profiles JSONL, and a report containing requests, bytes, latency percentiles,
-discovery runtime and seconds per company. In default `starter` mode the rich
-envelopes are also written to `out/envelopes.full.jsonl`; the primary file
-stays evaluator-minimal. `--envelope-shape full` (or
-`SIGNALPOST_ENVELOPE_SHAPE=full`) keeps the full contract on the primary path
-and does not create a sidecar. `--resume` reuses complete profile rows;
-`--previous-profiles` and `--changes-output` enable material-change reporting.
-For ad-hoc larger batches, use `--shard-index N --shard-count M`. The official
-default is G4 live discovery; `--discovery off` retains the registry-site-only
-path and `--discovery g3` selects the stricter older publication gate.
-The audited name-derived `.no` plus registered-postcode G4 rule is enabled by
-default. Pass `--no-g4-name-postcode`, or set
-`SIGNALPOST_G4_NAME_POSTCODE=0`, to disable it. The rule still requires the
-existing identity, first-party, SSRF, robots, directory, related-site, branch,
-sports-name, organisation-number and domain-uniqueness safeguards; without the
-company's own organisation number, the candidate's `.no` label must be the
-exact slug of its legal name with the legal-form suffix removed (hyphens are
-allowed, extra domain tokens are not).
-
-The primary starter envelope has exactly seven top-level keys and the eight
-starter module/profile/evidence key sets documented in
-[`backend/OUTPUT_CONTRACT.md`](backend/OUTPUT_CONTRACT.md). The API and
-viewer accept either shape; the full sidecar is an internal read source, not
-the evaluator submission.
-
-Discovery is bounded by `--company-timeout` (30 seconds by default), a global
-run budget (1,500 seconds by default; `--run-budget-seconds` or
-`SIGNALPOST_RUN_BUDGET_SECONDS`, zero disables it), and the safe opener's
-connect/fetch limits. Discovery uses 8 worker processes and 16 network threads
-by default, independent of the CPU count (`SIGNALPOST_DISCOVERY_PROCESSES`,
-`SIGNALPOST_WORKERS`). Envelopes are written at checkpoints and on SIGTERM/SIGINT,
-so every input always has a valid row. At 80% of the global
-budget new discovery stops and remaining rows receive a `run budget exhausted`
-website failure; the batch still emits every row. Network access is
-rate-limited per host and follows robots and Retry-After. The complete shipped
-NAV index is used by default, expired ads are removed at read time, and an
-index older than 14 days is marked stale rather than discarded.
-
-The committed 100-company artifact includes a self-contained viewer at
-[`backend/submission/smoke-100/viewer.html`](backend/submission/smoke-100/viewer.html). It has
-search, sorting, keyboard-accessible company selection, side-by-side compare,
-explicit unavailable areas, and source/retrieval/state details for each fact.
-Regenerate it from any envelope file with:
-
-```bash
-uv run python scripts/demo/build_report.py \
-  --envelopes submission/smoke-100/envelopes.jsonl \
-  --output submission/smoke-100/viewer.html
-```
-
-## Inputs, outputs and sources
-
-Inputs are organisation numbers and a local Brreg bulk snapshot. Outputs are
-JSONL profiles, terminal envelopes, a machine-readable report, and optional
-material-change JSONL. The default command uses Brønnøysund open-data
-bulk/entity/roles/accounts/sub-unit endpoints, DNS, company websites through the
-safe opener, and the committed parent-keyed NAV public-feed index. NAV is
-rebuilt with [`backend/scripts/run/refresh_nav_index.sh`](backend/scripts/run/refresh_nav_index.sh)
-before a release; the official batch does not make a live NAV call. YouTube,
-Places and News are not on the default path. Candidate-only search-fill is
-enabled by default when a provider key is available; without a key it is off in
-effect and makes no provider call. Use `--no-search-fill` or
-`SIGNALPOST_SEARCH_FILL=0` to disable it; `--search-fill` is the explicit
-on-switch.
-
-Available scored envelope claims for `official_website`, `social_profile`,
-`hiring_signal`, and `dated_news` use a non-empty string `value`. Website
-details remain in `value_details`; internal profiles and caches keep their
-existing website object shape.
-
-No model calls are required and no torch/transformers package is needed by the
-default install. The default expected third-party cost is `$0`; search remains
-capped by `SIGNALPOST_SEARCH_MAX_QUERIES` (default 1,000). Configure optional
-search with comma- or whitespace-separated pools in `SERPER_API_KEY` /
-`SERPER_API_KEYS`, `SERPAPI_API_KEY` / `SERPAPI_API_KEYS`, `BRAVE_API_KEY` /
-`BRAVE_API_KEYS`, `BRAVE_SEARCH_API_KEY` / `BRAVE_SEARCH_API_KEYS`, or
-`TAVILY_API_KEY` / `TAVILY_API_KEYS`. A single generic key can use
-`SIGNALPOST_SEARCH_API_KEY` together with
-`SIGNALPOST_SEARCH_PROVIDER=brave|serper|serpapi|tavily`. Search results are
-candidate URLs only: the fetched company page must pass the existing identity,
-first-party, robots, SSRF, directory and domain-uniqueness gates, and the search
-result URL is never used as evidence. Public cache material may
-be used when its source, retrieval time and staleness are declared. Secrets
-belong in the environment or an ignored `.env` file, never in git. Brønnøysund
-data is used under NLOD; the shipped NAV material is public-feed data under NAV's
-feed terms; company pages are fetched under their published robots policy.
-
-Every outbound URL goes through the safe opener: only public HTTP(S) targets are
-allowed, redirects are checked for SSRF, robots policy is honoured, a clear
-Signalpost User-Agent is sent, Retry-After is respected, and each host is
-limited to one request start per second. Directory, group, brand, franchise and
-related-only pages are evidence
-but cannot become an exact-company claim. 
-
-## Clean-machine check
-
-Run the reproducibility check from a clean clone at a committed revision. The
-100-row smoke requires paths to the evaluator-shaped organisation list and the
-Brreg bulk snapshot because those datasets are intentionally not committed:
+**Run the API locally**
 
 ```bash
 cd backend
-scripts/run/clean_machine_check.sh <commit> \
-  --organisations /path/to/100-organisations.jsonl \
-  --bulk /path/to/brreg-enheter.csv
+cp .env.example .env            # set DATABASE_URL to any Postgres
+uv run python -m api_server.import_artifact submission/smoke-100/envelopes.jsonl
+uv run uvicorn api_server.main:app --port 8000
 ```
 
-The script clones the requested commit into a temporary directory, runs
-`uv sync`, the full pytest suite, the live G4 smoke, the starter shape checker,
-the full-envelope contract self-check, and the envelope validator inside an
-`env -i` environment. No parent `data/` or `out/` directory is used;
-only the explicitly supplied input files are mounted. It prints `PASS` only
-when every step succeeds. No output, data, `.env`, virtual environment, or
-secret is copied into this repository.
+Open `frontend/index.html` with `?api=http://localhost:8000` (served from any static server) to point the page at it.
 
-## Code map
-
-Paths below are relative to `backend/`.
-
-- `src/norway_company_agent/discovery/` — shared candidate generation, bounded
-  fetch/gates, honest states and whole-batch domain constraints.
-- `src/norway_company_agent/registry/` — Brreg ingestion and terminal envelopes.
-- `src/norway_company_agent/web/` — safe website opener, identity and first-party gates.
-- `src/norway_company_agent/external/` — NAV and other permitted source contracts.
-- `scripts/run/` — official batch, cache and refresh runners.
-- `scripts/analysis/` — reports, audits and gap tooling.
-
-The default path also performs deterministic site-fact extraction after a
-verified website is published: company brief, dated company-owned activity,
-and company-site hiring merged with the exact-organisation NAV index. It uses
-the existing safe opener, adds at most six bounded same-domain requests per
-company (six seconds per fetch and twelve seconds total), and makes no model or
-keyed-provider call. Website fetches share a process-wide semaphore capped at
-48 concurrent requests by default (`SIGNALPOST_MAX_CONCURRENT_FETCHES`). DNS
-lookups use a separate process-wide semaphore capped at 32 concurrent lookups
-by default (`SIGNALPOST_MAX_CONCURRENT_DNS_LOOKUPS`); this does not change the
-48-fetch cap. Reports retain discovery/activity/hiring/brief/DNS/fetch/parse
-timings. The local Builderr-shaped
-approximation is run with:
+**Tests**
 
 ```bash
-uv run python scripts/analysis/local_scorecard.py \
-  --candidate submission/smoke-100/envelopes.jsonl \
-  --pool submission/smoke-100/envelopes.jsonl
+cd backend && uv run --with pytest pytest -q
 ```
 
-Run the tests with:
+`backend/submission/smoke-100/` holds a committed 100-company result, with a standalone offline viewer in `viewer.html`.
 
-```bash
-uv run --with pytest pytest -q
-```
+## Data and licences
 
-The full-universe precompute is deliberately not part of the official command.
-About 10% of companies currently obtain a verified website in live discovery;
-hiring covers only NAV-listed employers, and search is intentionally absent from
-the default run. Live discovery is bounded, cache use is declared, and no
-low-confidence absence is published as proof that a company has no website.
+- Company registry, accounts, roles and workplaces: Brønnøysund Register Centre open data, used under NLOD.
+- Job ads: NAV's public feed, under NAV's feed terms.
+- Company websites are fetched under their robots.txt policy. Published facts link back to the page they came from.
+- Bundled name lists and seed data carry their own licences: see `backend/data/*.LICENSE.md` (Statistics Norway given names under CC BY 4.0).
+- The demo shows registry data about companies, including the names of people holding public roles in them (board members, managing directors), exactly as published by Brønnøysund.
+
+## Known limits
+
+- Coverage is deliberately conservative. In the 100-company sample 11 companies have a verified website, and none has a verified hiring signal. Across the 1,101-company demo set, 152 have a website and 21 have a hiring signal.
+- Hiring only covers employers listed in the NAV feed or with a verifiable careers page on their own site.
+- The demo is a snapshot from 13 November 2026 (plus one run from 19 December). It does not refresh itself.
