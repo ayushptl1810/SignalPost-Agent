@@ -74,6 +74,25 @@ ul.plain li:last-child{border:0}
 .empty,.err{color:var(--muted);padding:40px 20px;text-align:center}
 .err{color:var(--warn)}
 details summary{cursor:pointer;color:var(--muted)}
+.try{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:18px 0 0}
+.try h2{margin:0 0 4px;font-size:16px}
+.try form{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 8px}
+.try input{flex:1 1 240px;font-size:16px;letter-spacing:.04em}
+.try button.go{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+.try .demos{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.try .demos span{color:var(--muted);font-size:13px}
+.try .demos button{border-radius:999px;font-size:13px;padding:5px 12px}
+#lookupMsg{margin-top:8px;font-size:14px;color:var(--warn)}
+.trace{background:#0f1720;color:#d5e2ee;border-radius:10px;padding:12px 14px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;margin:14px 0;max-height:340px;overflow:auto}
+.trace .hd{color:#8aa3b8;margin-bottom:6px;font-family:system-ui,sans-serif;font-size:12.5px}
+.trace .ln{display:flex;gap:10px;white-space:nowrap}
+.trace .t{color:#6d8296;min-width:54px;text-align:right}
+.trace .ok{color:#4ade80}
+.trace .res{color:#f0d98c}
+.trace .u{color:#7cc4ee;overflow:hidden;text-overflow:ellipsis}
+.trace .ca{color:#c4a3f5}
+.trace a{color:inherit}
+.rbtn{margin:10px 0 0}
 footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;padding:18px 0 34px}
 @media (max-width:900px){.layout{grid-template-columns:1fr}.list{max-height:420px}.count{margin-left:0}}
 </style>
@@ -86,6 +105,13 @@ footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;paddin
 </div></div>
 
 <div class="wrap">
+  <section class="try" aria-label="Look up a company">
+    <h2>Try it: research a company by organisation number</h2>
+    <div class="meta">Enter a 9-digit Norwegian organisation number from the demo set. The profile is served instantly from the database, and the agent's recorded run is replayed step by step.</div>
+    <form id="lookup"><input id="org" inputmode="numeric" autocomplete="off" maxlength="13" placeholder="e.g. 923 609 016" aria-label="Organisation number"><button class="go">Research this company</button></form>
+    <div class="demos" id="demos"><span>Or try:</span></div>
+    <div id="lookupMsg" role="status"></div>
+  </section>
   <div class="tiles" id="tiles" aria-live="polite"></div>
   <div class="filters">
     <label class="f">Find a company<input id="q" type="search" placeholder="Name, org number, town or industry"></label>
@@ -94,6 +120,7 @@ footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;paddin
     <label class="check"><input type="checkbox" id="has_website"> Has website</label>
     <label class="check"><input type="checkbox" id="has_social"> Has social</label>
     <label class="check"><input type="checkbox" id="has_news"> Has news</label>
+    <label class="check"><input type="checkbox" id="has_hiring"> Hiring now</label>
     <button id="reset" type="button">Reset</button>
     <span class="count" id="count"></span>
   </div>
@@ -124,7 +151,7 @@ const requested = (new URLSearchParams(location.search).get('api') || '').replac
 const API = ALLOWED_API.includes(requested) ? requested : ALLOWED_API[0];
 const PAGE = 25;
 const $ = id => document.getElementById(id);
-const state = { q: '', coverage: 'all', sort: 'name', offset: 0, has_website: false, has_social: false, has_news: false };
+const state = { q: '', coverage: 'all', sort: 'name', offset: 0, has_website: false, has_social: false, has_news: false, has_hiring: false };
 $('docs').href = API + '/docs';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -151,7 +178,7 @@ async function loadStats() {
     const d = (await api('/api/v1/stats')).data;
     $('tiles').dataset.total = num(d.companies);
     const tile = (n, label) => `<div class="tile"><b>${num(n)}</b><span>${esc(label)}</span></div>`;
-    $('tiles').innerHTML = tile(d.companies, 'companies') + tile(d.with_website, 'verified websites') + tile(d.with_social, 'verified social profiles') + tile(d.with_news, 'with dated news') + tile(d.fully_covered, 'fully covered (5/5)');
+    $('tiles').innerHTML = tile(d.companies, 'companies') + tile(d.with_website, 'verified websites') + tile(d.with_social, 'verified social profiles') + tile(d.with_news, 'with dated news') + tile(d.with_hiring, 'with a hiring signal') + tile(d.fully_covered, 'fully covered (5/5)');
   } catch (e) { $('tiles').innerHTML = ''; }
 }
 
@@ -161,7 +188,7 @@ async function loadList() {
   const my = ++reqId;
   const qs = new URLSearchParams({ coverage: state.coverage, sort: state.sort, limit: PAGE, offset: state.offset });
   if (state.q) qs.set('q', state.q);
-  for (const k of ['has_website', 'has_social', 'has_news']) if (state[k]) qs.set(k, 'true');
+  for (const k of ['has_website', 'has_social', 'has_news', 'has_hiring']) if (state[k]) qs.set(k, 'true');
   try {
     const { data, meta } = await api('/api/v1/companies?' + qs);
     if (my !== reqId) return;
@@ -184,11 +211,11 @@ function bindFilters() {
   let t;
   $('q').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value.trim(); state.offset = 0; loadList(); }, 300); });
   for (const id of ['coverage', 'sort']) $(id).addEventListener('change', e => { state[id] = e.target.value; state.offset = 0; loadList(); });
-  for (const id of ['has_website', 'has_social', 'has_news']) $(id).addEventListener('change', e => { state[id] = e.target.checked; state.offset = 0; loadList(); });
+  for (const id of ['has_website', 'has_social', 'has_news', 'has_hiring']) $(id).addEventListener('change', e => { state[id] = e.target.checked; state.offset = 0; loadList(); });
   $('reset').onclick = () => {
-    Object.assign(state, { q: '', coverage: 'all', sort: 'name', offset: 0, has_website: false, has_social: false, has_news: false });
+    Object.assign(state, { q: '', coverage: 'all', sort: 'name', offset: 0, has_website: false, has_social: false, has_news: false, has_hiring: false });
     $('q').value = ''; $('coverage').value = 'all'; $('sort').value = 'name';
-    for (const id of ['has_website', 'has_social', 'has_news']) $(id).checked = false;
+    for (const id of ['has_website', 'has_social', 'has_news', 'has_hiring']) $(id).checked = false;
     loadList();
   };
   $('prev').onclick = () => { state.offset = Math.max(0, state.offset - PAGE); loadList(); $('list').scrollTop = 0; };
@@ -200,7 +227,9 @@ const detail = (c, k) => c.value_details?.[k];
 const avail = (claims, f) => claims.filter(c => c.field === f && c.availability === 'available');
 const SECTIONS = [['overview', 'Overview'], ['what_it_does', 'What it does'], ['size_and_trend', 'Size and trend'], ['who_runs_it', 'Who runs it'], ['footprint', 'Footprint'], ['what_changed', 'What changed']];
 
-async function showCompany(org) {
+let es = null;
+async function showCompany(org, autoReplay = false) {
+  if (es) { es.close(); es = null; }
   selected = org;
   document.querySelectorAll('.item').forEach(el => el.classList.toggle('on', el.dataset.org === org));
   $('detail').innerHTML = '<p class="empty">Loading profile…</p>';
@@ -236,6 +265,10 @@ async function showCompany(org) {
     <div class="meta">${esc(org)} · ${esc(env.profile?.municipality || '')} · ${esc(env.profile?.industry_label || '')}</div>
     <p style="margin:10px 0 0">${site ? `Website: ${link(site.url || 'https://' + site.value, site.value)} <span class="tag">verified</span>` : '<span class="meta">No verified official website, and the agent does not guess.</span>'}
       ${social.length ? ` · ${social.map(c => link(c.url || 'https://' + c.value, c.value)).join(' · ')}` : ''}</p>
+    <div class="sec"><h3>How the agent researched it</h3>
+      <div class="meta">A replay of the recorded run: every line is a real source the agent fetched, with its original timing compressed.</div>
+      <button type="button" class="rbtn" id="replay">▶ Replay the agent's run</button>
+      <div id="trace"></div></div>
     ${summary}
 
     <div class="sec"><h3>Ask about this company</h3>
@@ -269,16 +302,64 @@ async function showCompany(org) {
       box.innerHTML = `<div class="answer">${esc(data.answer)}<div class="meta" style="margin-top:6px">topic: ${esc(data.topic)}${data.sources?.length ? ' · sources: ' + data.sources.map(s => link(s.url, s.source_class)).join(', ') : ''}</div></div>`;
     } catch (e) { box.innerHTML = `<div class="answer err">${esc(e.message)}</div>`; }
   };
+  $('replay').onclick = () => replay(org);
+  if (autoReplay) replay(org);
   document.querySelectorAll('.chips button').forEach(b => b.onclick = () => { $('askInput').value = b.dataset.q; ask(b.dataset.q); });
   $('askForm').onsubmit = e => { e.preventDefault(); ask($('askInput').value); };
   if (!matchMedia('(min-width:901px)').matches) $('detail').scrollIntoView({ behavior: 'smooth' });
 }
 
-function route() {
-  const m = location.hash.match(/^#\/(\d{9})$/);
-  if (m) showCompany(m[1]);
+const host = u => { try { const x = new URL(u); return x.host + x.pathname.replace(/\/$/, ''); } catch { return ''; } };
+function replay(org) {
+  if (es) es.close();
+  const box = $('trace'); if (!box) return;
+  $('replay').textContent = '↻ Replay again';
+  box.innerHTML = '<div class="trace" id="tr" aria-live="polite"><div class="hd">Connecting…</div></div>';
+  const tr = $('tr');
+  es = new EventSource(`${API}/api/v1/companies/${encodeURIComponent(org)}/trace`);
+  es.addEventListener('meta', e => {
+    const m = JSON.parse(e.data);
+    tr.innerHTML = `<div class="hd">Replaying run ${esc(m.run_id)} recorded ${esc((m.completed_at || '').slice(0, 10))} · ${num(m.steps)} steps</div>`;
+  });
+  es.addEventListener('step', e => {
+    const s = JSON.parse(e.data), div = document.createElement('div'); div.className = 'ln';
+    const mark = s.kind === 'result' ? '<span class="res">▸</span>' : '<span class="ok">✓</span>';
+    const url = s.url && safeUrl(s.url) ? `<span class="u"><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(host(s.url))}</a></span>` : '';
+    div.innerHTML = `<span class="t">${s.kind === 'source' ? '+' + Number(s.t).toFixed(1) + 's' : ''}</span>${mark}<span class="${s.kind === 'result' ? 'res' : ''}">${esc(s.label)}</span>${s.cached ? '<span class="ca">cached</span>' : ''}${url}`;
+    tr.appendChild(div); tr.scrollTop = tr.scrollHeight;
+  });
+  es.addEventListener('end', () => { es.close(); es = null; });
+  es.onerror = () => { if (es) { es.close(); es = null; } };
 }
 
+async function lookup(raw, fromChip) {
+  const msg = $('lookupMsg'); msg.textContent = '';
+  const org = String(raw).replace(/\D/g, '');
+  if (org.length !== 9) { msg.textContent = 'An organisation number has 9 digits.'; return; }
+  try {
+    await api('/api/v1/companies/' + org);
+  } catch (e) {
+    msg.textContent = /not found|imported/i.test(e.message) ? `${org} is not in the demo set (a pre-researched sample of Norwegian companies). Try one of the examples above.` : e.message;
+    return;
+  }
+  if (location.hash === '#/' + org) { showCompany(org, true); return; }
+  pendingReplay = org;
+  location.hash = '#/' + org;
+}
+let pendingReplay = null;
+
+function route() {
+  const m = location.hash.match(/^#\/(\d{9})$/);
+  if (m) { const auto = pendingReplay === m[1]; pendingReplay = null; showCompany(m[1], auto); }
+}
+
+$('lookup').onsubmit = e => { e.preventDefault(); lookup($('org').value); };
+const DEMOS = [['923609016', 'Equinor (live-run record)'], ['813302632', 'Arkwright X (hiring)'], ['985589003', 'Arkitektfirma Jon Vikøren (news)'], ['888567232', 'AAS Elektronikk'], ['933989208', 'A-Seafood (sparse data)']];
+for (const [num_, label] of DEMOS) {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+  b.onclick = () => { $('org').value = num_; lookup(num_); };
+  $('demos').appendChild(b);
+}
 bindFilters();
 addEventListener('hashchange', route);
 loadStats();

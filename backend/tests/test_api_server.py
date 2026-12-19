@@ -95,3 +95,31 @@ def test_answers_read_hybrid_claims() -> None:
     assert "Gata 1" in answer_question("Where is the office?", env)["answer"]
     assert "No current hiring roles" in answer_question("Are they hiring?", env)["answer"]
     assert "Big news" in answer_question("Any recent news?", env)["answer"]
+
+
+def test_trace_replays_real_evidence_in_order_and_marks_cache() -> None:
+    from api_server.trace import build_trace
+
+    def ev(cls: str, url: str, at: str) -> dict:
+        return {"id": url, "source_class": cls, "source_url": url, "retrieved_at": at}
+
+    envelope = {
+        "run": {"run_id": "r1", "started_at": "2026-01-01T10:00:00Z"},
+        "evidence": [
+            ev("official_annual_accounts", "https://data.brreg.no/a", "2026-01-01T10:00:09Z"),
+            ev("wikidata", "https://query.wikidata.org/sparql", "2025-12-01T00:00:00Z"),
+            ev("official_registry_bulk", "https://data.brreg.no/b", "2026-01-01T10:00:01Z"),
+            ev("official_registry_bulk", "https://data.brreg.no/b", "2026-01-01T10:00:02Z"),
+            ev("runtime_metadata", "internal", "2026-01-01T10:00:03Z"),
+        ],
+        "claims": [{"field": "official_website", "availability": "not_available"}, {"field": "social_profile", "availability": "available"}],
+        "operations": {"requests": 3, "bytes": 2048, "third_party_cost_usd": 0.0},
+    }
+    steps = build_trace(envelope)
+    sources = [s for s in steps if s["kind"] == "source"]
+    assert [s["url"] for s in sources] == ["https://query.wikidata.org/sparql", "https://data.brreg.no/b", "https://data.brreg.no/a"]
+    assert sources[0]["cached"] is True and sources[1]["cached"] is False
+    assert [s["t"] for s in sources[1:]] == [1.0, 9.0]
+    assert steps[0]["kind"] == "start" and steps[-1]["kind"] == "done" and "3 requests" in steps[-1]["label"]
+    assert any("none verified" in s["label"] for s in steps if s["kind"] == "result")
+    assert any(s["label"] == "Social profiles verified: 1" for s in steps)

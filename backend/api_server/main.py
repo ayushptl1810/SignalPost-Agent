@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
 import secrets
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from norway_company_agent.core.orgnumber import is_valid_org_number
@@ -15,6 +17,7 @@ from .config import Settings
 from .db import Database
 from .answers import answer_question
 from .refresh import RefreshManager
+from .trace import build_trace
 
 
 class AnswerRequest(BaseModel):
@@ -146,6 +149,31 @@ def company_answer(request: Request, organisation_number: str, payload: AnswerRe
     if not snapshot:
         raise HTTPException(status_code=404, detail={"code": "company_not_found", "message": "No profile has been imported for this organisation number."})
     return {"data": {"organisation_number": org, **answer_question(payload.question, snapshot["envelope"])}}
+
+
+@app.get("/api/v1/companies/{organisation_number}/trace")
+def company_trace(request: Request, organisation_number: str) -> StreamingResponse:
+    """Server-sent events replaying the recorded run, one real evidence record per step."""
+    org = _org_or_422(organisation_number)
+    snapshot = _database(request).get_snapshot(org)
+    if not snapshot:
+        raise HTTPException(status_code=404, detail={"code": "company_not_found", "message": "No profile has been imported for this organisation number."})
+    envelope = snapshot["envelope"]
+    steps = build_trace(envelope)
+    run = envelope.get("run") if isinstance(envelope.get("run"), dict) else {}
+
+    def stream():
+        meta = {"run_id": snapshot["run_id"], "started_at": run.get("started_at"), "completed_at": run.get("completed_at"), "steps": len(steps)}
+        yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
+        previous = 0.0
+        for index, step in enumerate(steps):
+            if index:
+                time.sleep(min(max(0.0, step["t"] - previous), 0.35) if step["kind"] == "source" else 0.3)
+            previous = step["t"]
+            yield f"event: step\ndata: {json.dumps({**step, 'index': index})}\n\n"
+        yield "event: end\ndata: {}\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/api/v1/companies/{organisation_number}")
