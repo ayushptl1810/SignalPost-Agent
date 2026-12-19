@@ -227,7 +227,7 @@ def answer_question(question: str, envelope: dict[str, Any]) -> dict[str, Any]:
         topic = "leadership"
         claims = _claims(envelope)
         answer, claim = _answer_for_topic(topic, envelope, claims)
-    elif any(word in normalized for word in ("hire", "job", "role", "working here", "careers")):
+    elif any(word in normalized for word in ("hire", "hiring", "vacanc", "job", "role", "working here", "careers")):
         topic = "hiring"
         claims = _claims(envelope)
         answer, claim = _answer_for_topic(topic, envelope, claims)
